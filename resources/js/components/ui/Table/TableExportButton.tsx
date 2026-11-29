@@ -78,7 +78,7 @@ export const TableExportButton: VoidComponent = () => {
         let rowIndex = 0;
         for await (const row of exportData.rows()) {
           yield cols.map(({col, exportCell}) => {
-            const value = col.accessorFn!(row, rowIndex);
+            const value = col.accessorFn?.(row, rowIndex);
             return exportCell({value, row, column: col});
           });
           rowIndex++;
@@ -99,7 +99,9 @@ export const TableExportButton: VoidComponent = () => {
     }
   }
 
-  const columns = createMemo(() => table.getVisibleLeafColumns().filter((col) => col.accessorFn));
+  const columns = createMemo(() =>
+    table.getVisibleLeafColumns().filter((col) => col.accessorFn || col.columnDef.meta?.tquery?.textExportCell),
+  );
   const allRowsExportData = createMemo(() => {
     const allRows = table.options.meta?.tquery?.allRowsExportIterable;
     if (!allRows) {

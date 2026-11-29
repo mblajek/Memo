@@ -14,6 +14,7 @@ import {useAllAttributes, useAllDictionaries} from "data-access/memo-api/diction
 import {Admin} from "data-access/memo-api/groups/Admin";
 import {FacilityAdmin} from "data-access/memo-api/groups/FacilityAdmin";
 import {useInvalidator} from "data-access/memo-api/invalidator";
+import {isNameTranslatable} from "data-access/memo-api/resources/name_string";
 import {createTableColumnsSet, ScrollableCell} from "data-access/memo-api/tquery/table_columns";
 import {Accessor, createMemo, Show} from "solid-js";
 import {activeFacilityId} from "state/activeFacilityId.state";
@@ -289,6 +290,15 @@ export function useTechnicalsTableColumns() {
         },
         enableSorting: false,
         enableHiding: false,
+      },
+      metaParams: {
+        textExportCell: ({row}) => {
+          const name = row.name as string | undefined;
+          if (name === undefined) {
+            return undefined;
+          }
+          return isNameTranslatable(name) ? (getLabel(row.id as string) ?? name) : name.substring(1);
+        },
       },
     };
   }
