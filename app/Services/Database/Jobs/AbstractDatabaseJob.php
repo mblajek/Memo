@@ -2,51 +2,93 @@
 
 namespace App\Services\Database\Jobs;
 
-use App\Exceptions\ConsoleHandler;
 use App\Exceptions\ExceptionFactory;
 use App\Exceptions\FatalExceptionFactory;
 use App\Exceptions\HttpHandler;
+use App\Http\Permissions\PermissionMiddleware;
+use App\Http\Permissions\PermissionObjectCreator;
 use App\Models\DbDump;
 use App\Services\Database\DatabaseDumpHelper;
 use App\Services\Database\DatabaseDumpStatus;
+use Closure;
 use ErrorException;
-use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-abstract readonly class AbstractDatabaseJob
+/**
+ * Run either right away, by the commands, or through DatabaseQueue, when asked for in the app. Either way under
+ * the lock of the operations (see DatabaseOperationLock), which the commands and the worker of the queue hold.
+ */
+abstract readonly class AbstractDatabaseJob implements ShouldQueue
 {
     use SerializesModels;
 
     protected function __construct(
         public DbDump $dbDump,
-        private DatabaseDumpStatus $errorStatus,
+        // Not private: SerializesModels, which puts the job into the queue, leaves out the private properties
+        // of parent classes.
+        protected DatabaseDumpStatus $errorStatus,
     ) {
     }
 
     /** @throws Throwable */
     public function handle(): void
     {
-        /** @var HttpHandler|ConsoleHandler $exceptionHandler */
-        $exceptionHandler = App::make(ExceptionHandler::class);
-        // Unregistered at the end, as a later fatal error in the same process, e.g. in the next
-        // job of a console command, is not this job's.
-        $onFatalError = $this->onFatalError(...);
-        $exceptionHandler->registerFatalErrorHandler($onFatalError);
+        $this->asSystemInWorker(function (): void {
+            // Unregistered at the end, as a later fatal error in the same process, e.g. in the next
+            // job of a console command, is not this job's.
+            $onFatalError = $this->onFatalError(...);
+            HttpHandler::registerFatalErrorHandler($onFatalError);
 
-        try {
-            $this->run();
-        } catch (Throwable $exception) {
-            $this->dbDump->status = $this->errorStatus;
-            throw $exception;
-        } finally {
             try {
-                $this->dbDump->saveOrFail();
+                $this->run();
+            } catch (Throwable $exception) {
+                $this->dbDump->status = $this->errorStatus;
+                throw $exception;
             } finally {
-                $exceptionHandler->unregisterFatalErrorHandler($onFatalError);
+                try {
+                    $this->dbDump->saveOrFail();
+                } finally {
+                    HttpHandler::unregisterFatalErrorHandler($onFatalError);
+                }
             }
+        });
+    }
+
+    /**
+     * Called by the queue when the job failed, also when its worker got killed: the next worker takes the job
+     * (see DatabaseQueue::expireReservations()), does not run it again, as there is one attempt only, and fails it
+     * here, so that its row does not stay creating or restoring. Also called when the job cannot be queued at all.
+     *
+     * @noinspection PhpUnused
+     */
+    public function failed(Throwable $exception): void
+    {
+        $this->asSystemInWorker(function (): void {
+            if (in_array($this->dbDump->status, [DatabaseDumpStatus::creating, DatabaseDumpStatus::restoring], true)) {
+                $this->dbDump->status = $this->errorStatus;
+                $this->dbDump->saveOrFail();
+            }
+        });
+    }
+
+    /**
+     * Saving the row needs a user, which the commands give as the system, but a worker of the queue has none,
+     * not having the permissions of the request that queued the job. There the job is the system's.
+     */
+    private function asSystemInWorker(Closure $action): void
+    {
+        if (PermissionMiddleware::initialized()) {
+            $action();
+            return;
+        }
+        PermissionMiddleware::setPermissions(PermissionObjectCreator::makeSystem());
+        try {
+            $action();
+        } finally {
+            PermissionMiddleware::setPermissions(null);
         }
     }
 
@@ -89,7 +131,7 @@ abstract readonly class AbstractDatabaseJob
         }
         if (!$locked) {
             fclose($file);
-            // The exception is not reported, and the job may run after the response is sent.
+            // The exception is not reported, so which lock it was is told here.
             Log::warning("Another dump or restore holds the lock on '$path'");
             ExceptionFactory::dbBusy()->throw();
         }
@@ -137,8 +179,9 @@ abstract readonly class AbstractDatabaseJob
      * all the users of the system, e.g., in ps or htop. The database name and the user are not secret, so they stay
      * on the command line, as the client has no environment variables for them.
      *
-     * The standard error is collected to a file, and not inherited, as the process can be serving an http request,
-     * where the inherited standard error does not reach the log of the application. On a failure it is logged
+     * The standard error is collected to a file, and not inherited, as the process can be a worker of the queue,
+     * whose output the scheduler drops, and the standard error would not reach the log of the application either
+     * way. On a failure it is logged
      * together with the exit status, and on a success it is dropped. The file is the one of
      * DatabaseDumpHelper::getCurrentErrorPath(), so the caller must hold the lock of the database.
      *

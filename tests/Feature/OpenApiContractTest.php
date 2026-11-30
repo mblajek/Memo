@@ -16,9 +16,9 @@ use App\Models\User;
 use App\Tquery\Config\TqDataTypeEnum;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Tests\Helpers\OpenApiDocument;
@@ -260,7 +260,15 @@ class OpenApiContractTest extends TestCase
     public function testDbDumpCreateStatusIsDocumented(): void
     {
         $this->setUpDbDumps();
-        Bus::fake();
+        // The queue of the dumps, which the endpoint pushes to, not the configured one, and the job not run.
+        $queueFile = tempnam(sys_get_temp_dir(), 'queue_test_');
+        $this->beforeApplicationDestroyed(function () use ($queueFile) {
+            DB::purge('queue');
+            unlink($queueFile);
+        });
+        Config::set('database.connections.queue.database', $queueFile);
+        DB::purge('queue');
+        Queue::fake();
         $path = '/api/v1/admin/db-dump';
 
         $this->assertResponseConforms('post', $path, $this->post($path, ['isFromRc' => false]));

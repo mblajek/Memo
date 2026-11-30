@@ -193,22 +193,6 @@ class DatabaseDumpJobTest extends TestCase
         $this->assertSame(0600, fileperms($this->currentDumpPath()) & 0777);
     }
 
-    public function testRefusesToStartWhileAnotherDumpIsRunning(): void
-    {
-        touch($this->currentDumpPath());
-        $lock = fopen($this->currentDumpPath(), 'r');
-        $this->assertTrue(flock($lock, LOCK_EX | LOCK_NB));
-        try {
-            (new DatabaseDumpsService())->create(isFromRc: false);
-            $this->fail('No exception thrown');
-        } catch (ApiException $e) {
-            $this->assertSame('exception.db.db_busy', $e->errorCode);
-        } finally {
-            fclose($lock);
-        }
-        $this->assertSame(0, DbDump::query()->count());
-    }
-
     public function testConcurrentCheckIsNotTakenForRunningDump(): void
     {
         touch($this->currentDumpPath());

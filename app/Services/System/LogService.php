@@ -2,10 +2,10 @@
 
 namespace App\Services\System;
 
-use App\Http\Controllers\ApiController;
 use App\Http\Permissions\PermissionMiddleware;
 use App\Models\LogEntry;
 use App\Models\User;
+use App\Utils\AppVersion;
 use App\Utils\Texts;
 use Illuminate\Http\Request;
 use Throwable;
@@ -26,7 +26,7 @@ class LogService
             throw new ValueError("Source must be one of: " . implode(', ', LogEntry::SOURCES));
         }
         $logEntry = new LogEntry([
-            'app_version' => ApiController::VERSION,
+            'app_version' => AppVersion::get(),
             'user_id' => ($user ?? PermissionMiddleware::permissions()->user)?->id,
             'source' => $source,
             'client_ip' => $request?->ip(),

@@ -11,27 +11,43 @@ use App\Models\DbDump;
 use App\Services\Database\DatabaseDumpHelper;
 use App\Services\Database\DatabaseDumpsService;
 use App\Services\Database\DatabaseDumpStatus;
+use App\Services\Database\DatabaseOperationLock;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Bus;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class DatabaseRestoreCommand extends Command
 {
-    protected $signature = 'fz:db-restore';
+    protected $signature = 'fz:db-restore
+        {dump? : Id of the dump to restore without asking anything, e.g. by an update that failed}
+        {--to= : With a dump id, the database to restore it to: prod or rc}';
     protected $description = 'Restore zipped database dump';
 
     public function handle(
         DatabaseDumpsService $service,
     ): int {
-        if (!$this->input->isInteractive()) {
+        $dumpId = $this->argument('dump');
+        $to = $this->option('to');
+        // Without asking, the database to overwrite is never assumed.
+        if (($dumpId === null) !== ($to === null) || ($to !== null && $to !== 'prod' && $to !== 'rc')) {
+            $this->error('A dump id goes with --to=prod or --to=rc', OutputInterface::VERBOSITY_QUIET);
+            return self::INVALID;
+        }
+        if ($dumpId === null && !$this->input->isInteractive()) {
             $this->error(
-                'This command is interactive and cannot run with --no-interaction or --quiet',
+                'Without a dump id, this command is interactive and cannot run with --no-interaction or --quiet',
                 OutputInterface::VERBOSITY_QUIET,
             );
             return self::FAILURE;
         }
         DatabaseDumpHelper::checkDumpsEnabled();
         PermissionMiddleware::setPermissions(PermissionObjectCreator::makeSystem());
+
+        if ($dumpId !== null) {
+            return DatabaseOperationLock::hold(
+                fn(): int => $this->restoreWithoutAsking($service, $dumpId, isToRc: $to === 'rc'),
+            );
+        }
 
         do {
             $isFromRc = 'b' === $this->choice('Use dump from', ['a' => 'prod', 'b' => 'rc'], 'a');
@@ -77,20 +93,42 @@ class DatabaseRestoreCommand extends Command
             $confirmed = $this->confirm('Are you sure?');
         } while (!$confirmed);
 
-        try {
-            Bus::dispatchSync($service->restore($dbDump, $isToRc));
-        } /** @noinspection PhpRedundantCatchClauseInspection */ catch (ApiException $exception) {
-            if ($exception->errorCode === 'exception.db.no_fresh_prod_db_dumps') {
-                $this->warn('Cannot restore PROD - no fresh database dump');
-                if (!$this->confirm('Create dump and retry?', true)) {
-                    return self::FAILURE;
-                }
-                Bus::dispatchSync($service->create(isFromRc: false));
+        // Taken only now, so that the questions above do not hold up the queue. With the dump that a restore to prod
+        // may need, so that nothing runs between the two.
+        return DatabaseOperationLock::hold(function () use ($service, $dbDump, $isToRc): int {
+            try {
                 Bus::dispatchSync($service->restore($dbDump, $isToRc));
-            } else {
-                throw $exception;
+            } /** @noinspection PhpRedundantCatchClauseInspection */ catch (ApiException $exception) {
+                if ($exception->errorCode === 'exception.db.no_fresh_prod_db_dumps') {
+                    $this->warn('Cannot restore PROD - no fresh database dump');
+                    if (!$this->confirm('Create dump and retry?', true)) {
+                        return self::FAILURE;
+                    }
+                    Bus::dispatchSync($service->create(isFromRc: false));
+                    Bus::dispatchSync($service->restore($dbDump, $isToRc));
+                } else {
+                    throw $exception;
+                }
             }
+            return self::SUCCESS;
+        });
+    }
+
+    /** Restoring prod still needs a fresh dump of it (see DatabaseDumpsService::restore), which is not made here. */
+    private function restoreWithoutAsking(DatabaseDumpsService $service, string $dumpId, bool $isToRc): int
+    {
+        /** @var ?DbDump $dbDump */
+        $dbDump = DbDump::query()->find($dumpId);
+        if ($dbDump === null) {
+            $this->error("There is no dump $dumpId", OutputInterface::VERBOSITY_QUIET);
+            return self::FAILURE;
         }
+        Bus::dispatchSync($service->restore($dbDump, $isToRc));
+        if ($dbDump->status !== DatabaseDumpStatus::created) {
+            $this->error($dbDump->status->name, OutputInterface::VERBOSITY_QUIET);
+            return self::FAILURE;
+        }
+        $this->line("{$dbDump->name} restored to " . ($isToRc ? 'rc' : 'prod'));
         return self::SUCCESS;
     }
 }

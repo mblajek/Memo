@@ -1,23 +1,8 @@
 # Wgrywanie wydań przez ftp:
 
 - przebudować kontener: `docker compose up --build`
-- wykonać komendy:
-  - `composer install --no-dev`
-  - `npm run build`
-  - `php artisan l5-swagger:generate`
-  - `php artisan cache:clear`
-  - `rm storage/logs`
-  - bez: `artisan config/event/route:cache`
-- do `x-new` skopiować plik `artisan`, `composer.json` i 9 folderów:
-  - app
-  - bootstrap
-  - config
-  - database
-  - public
-  - resources
-  - routes
-  - storage (bez logs)
-  - vendor
+- wykonać komendę: `php scripts/buid_release.php`
+- do `x-new` skopiować zawartość foldery `release/memo`
 - zawartość `x-old` przenieść do `x-old/xxx`
 - wszystko (oprócz `x-*` i `.env`) przenieść z `/` do `x-old`
 - wszystko z `x-new` przenieść do `/`

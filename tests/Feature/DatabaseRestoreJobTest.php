@@ -67,20 +67,6 @@ class DatabaseRestoreJobTest extends TestCase
         return $lock;
     }
 
-    public function testRefusesToStartWhileTargetDatabaseIsBusy(): void
-    {
-        $lock = $this->lockDatabase(isRc: true);
-        try {
-            (new DatabaseDumpsService())->restore(DbDump::query()->findOrFail($this->dumpId), isToRc: true);
-            $this->fail('No exception thrown');
-        } catch (ApiException $e) {
-            $this->assertSame('exception.db.db_busy', $e->errorCode);
-        } finally {
-            fclose($lock);
-        }
-        $this->assertSame(DatabaseDumpStatus::created, DbDump::query()->findOrFail($this->dumpId)->status);
-    }
-
     public function testFailsWhenAnotherJobTakesTargetDatabaseInTheMeantime(): void
     {
         Log::spy();

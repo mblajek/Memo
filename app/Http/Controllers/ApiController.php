@@ -19,7 +19,11 @@ use OpenApi\Attributes as OA;
 #[OA\Info(version: ApiController::VERSION, title: 'Memo API')]
 abstract class ApiController extends Controller
 {
-    final public const string VERSION = '0.23.0';
+    /**
+     * The minor version developed on this branch, also the version of the API. The version of a build comes from
+     * its release tag (see AppVersion), and scripts/build_release.php checks that the tag matches this one.
+     */
+    final public const string VERSION = '0.23.x';
 
     public function __construct()
     {

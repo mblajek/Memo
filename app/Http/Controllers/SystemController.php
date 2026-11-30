@@ -21,6 +21,7 @@ use App\Services\System\TranslationsService;
 use App\Tquery\Tables\AttributeTquery;
 use App\Tquery\Tables\DictionaryTquery;
 use App\Tquery\Tables\PositionTquery;
+use App\Utils\AppVersion;
 use App\Utils\Date\DateHelper;
 use App\Utils\Nullable;
 use DateTimeImmutable;
@@ -246,7 +247,12 @@ class SystemController extends ApiController
         responses: [
             new OA\Response(response: 200, description: 'OK', content: new OA\JsonContent(properties: [
                 new OA\Property(property: 'data', type: 'object', properties: [
-                    new OA\Property(property: 'version', type: 'string', example: '1.2.3'),
+                    new OA\Property(
+                        property: 'version',
+                        description: '"1.2.3", "1.2.3 RC4", or "dev" for a build without a release tag',
+                        type: 'string',
+                        example: '1.2.3',
+                    ),
                     new OA\Property(property: 'appEnv', type: 'string', example: 'production'),
                     new OA\Property(property: 'appEnvColor', type: 'string', example: '#AABBCC', nullable: true),
                     new OA\Property(property: 'appEnvFgColor', type: 'string', example: '#FFFFFF', nullable: true),
@@ -301,15 +307,14 @@ class SystemController extends ApiController
     public function status(): JsonResponse
     {
         $cache = Cache::get('system_status');
-        if (is_array($cache) && count($cache) === 6) {
-            [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump, $isRc] = $cache;
+        if (is_array($cache) && count($cache) === 5) {
+            [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump] = $cache;
         } else {
             try {
-                [$commitHash, $commitDate, $branch] = file(
+                [$commitHash, $commitDate] = file(
                     App::storagePath('app/git-version.txt'),
                     FILE_IGNORE_NEW_LINES,
                 );
-                $isRc = str_starts_with($branch, '## RC-');
                 $commitDateZulu = DateHelper::toZuluString(
                     DateTimeImmutable::createFromFormat('Y-m-d H:i:s P', $commitDate)
                         ->setTimezone(new DateTimeZone('UTC')),
@@ -323,18 +328,17 @@ class SystemController extends ApiController
                     : min(1999.99, round($freeDiskSpace / (2 ** 20), 2));
                 $lastDump = Nullable::call(DatabaseDumpHelper::lastDumpDatetime(), DateHelper::toZuluString(...));
             } catch (Throwable) {
-                [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump, $isRc] =
-                    [null, null, null, null, null, null];
+                [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump] = [null, null, null, null, null];
             }
             Cache::put(
                 'system_status',
-                [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump, $isRc],
+                [$commitHash, $commitDateZulu, $cpu15m, $freeDiskSpaceMb, $lastDump],
                 15 /* 15s */,
             );
         }
         return new JsonResponse([
             'data' => [
-                'version' => self::VERSION . ($isRc ? ' RC' : ''),
+                'version' => AppVersion::get(),
                 'appEnv' => Config::string('app.env'),
                 'appEnvColor' => Config::get('app.env_color') ?: null,
                 'appEnvFgColor' => Config::get('app.env_fg_color') ?: null,

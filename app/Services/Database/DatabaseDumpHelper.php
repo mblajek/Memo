@@ -73,10 +73,10 @@ class DatabaseDumpHelper
     }
 
     /**
-     * The standard error of the database program run by a dump or a restore. It is in the dumps directory, and not
-     * in the temporary directory of the system, which the open_basedir of the http requests does not allow. It has
-     * a known name for the same reason as the dump, and as it is used only under the lock of the database, no two
-     * programs write to it at once.
+     * The standard error of the database program run by a dump or a restore. It is in the dumps directory, next to
+     * the dump, rather than in the temporary directory of the system, which the open_basedir of a server may not
+     * allow. It has a known name for the same reason as the dump, and as it is used only under the lock of the
+     * database, no two programs write to it at once.
      */
     public static function getCurrentErrorPath(bool $isRc): string
     {
@@ -90,7 +90,12 @@ class DatabaseDumpHelper
      */
     public static function isDatabaseBusy(bool $isRc): bool
     {
-        $path = self::getCurrentDumpPath(isRc: $isRc);
+        return self::isLocked(self::getCurrentDumpPath(isRc: $isRc));
+    }
+
+    /** Whether a process holds the flock of the file now, see isDatabaseBusy(). */
+    public static function isLocked(string $path): bool
+    {
         if (!is_file($path)) {
             return false;
         }
@@ -108,6 +113,25 @@ class DatabaseDumpHelper
         $free = flock($file, LOCK_SH | LOCK_NB);
         fclose($file);
         return !$free;
+    }
+
+    private const int FRESH_PROD_DUMP_MINUTES = 15;
+
+    /**
+     * Prod is overwritten only right after it was dumped, so that what a restore drops can still be brought back.
+     * Checked when the restore is asked for, and again when it runs, which from the queue can be much later.
+     */
+    public static function checkFreshProdDump(): void
+    {
+        if (
+            !DbDump::query()
+                ->whereIn('status', DatabaseDumpStatus::CREATE_OK)
+                ->where('is_from_rc', '=', false)
+                ->where('created_at', '>', new DateTimeImmutable('-' . self::FRESH_PROD_DUMP_MINUTES . 'minute'))
+                ->exists()
+        ) {
+            ExceptionFactory::noFreshProdDbDumps(minutes: self::FRESH_PROD_DUMP_MINUTES)->throw();
+        }
     }
 
     public static function getDatabaseDumpPassword(): string

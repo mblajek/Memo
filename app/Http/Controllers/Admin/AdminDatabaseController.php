@@ -9,6 +9,7 @@ use App\Models\DbDump;
 use App\Rules\Valid;
 use App\Services\Database\DatabaseDumpHelper;
 use App\Services\Database\DatabaseDumpsService;
+use App\Services\Database\DatabaseQueue;
 use App\Tquery\OpenApi\OpenApiGet;
 use App\Tquery\OpenApi\OpenApiPost;
 use App\Tquery\Tables\AdminDbDumpsTquery;
@@ -17,7 +18,6 @@ use Closure;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -66,7 +66,7 @@ class AdminDatabaseController extends ApiController
         ])['is_from_rc'];
 
         $dbDumpJob = $service->create(isFromRc: $isFromRc);
-        Bus::dispatchAfterResponse($dbDumpJob);
+        DatabaseQueue::push($dbDumpJob);
 
         return new JsonResponse(['data' => ['id' => $dbDumpJob->dbDump->id]]);
     }
@@ -106,7 +106,7 @@ class AdminDatabaseController extends ApiController
         ])['is_to_rc'];
 
         $dbRestoreJob = $service->restore($dbDump, isToRc: $isToRc);
-        Bus::dispatchAfterResponse($dbRestoreJob);
+        DatabaseQueue::push($dbRestoreJob);
 
         return new JsonResponse();
     }

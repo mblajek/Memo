@@ -34,11 +34,16 @@ return [
             'driver' => 'sync',
         ],
 
+        // Dumps and restores, see DatabaseQueue.
         'database' => [
             'driver' => 'database',
+            'connection' => 'queue',
             'table' => 'jobs',
             'queue' => 'default',
-            'retry_after' => 90,
+            // A job running longer would be taken for abandoned by a second worker, which can only be one
+            // started without the lock of the operations, see DatabaseQueueWorkCommand. The job of a killed
+            // worker is failed by the next one right away, see DatabaseQueue::expireReservations().
+            'retry_after' => 6 * 3600,
             'after_commit' => false,
         ],
 
@@ -86,7 +91,7 @@ return [
 
     'failed' => [
         'driver' => env('QUEUE_FAILED_DRIVER', 'database-uuids'),
-        'database' => env('DB_CONNECTION', 'mysql'),
+        'database' => 'queue',
         'table' => 'failed_jobs',
     ],
 

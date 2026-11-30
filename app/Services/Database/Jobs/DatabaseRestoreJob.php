@@ -20,6 +20,11 @@ final readonly class DatabaseRestoreJob extends AbstractDatabaseJob
     {
         $lock = $this->lockDatabase(isRc: $this->isToRc);
         try {
+            if (!$this->isToRc) {
+                // Again, as from the queue the restore can run long after it was asked for, and drop all that
+                // changed since the dump.
+                DatabaseDumpHelper::checkFreshProdDump();
+            }
             // The program runs the statements as they come, so a damaged dump has to be found before.
             DatabaseDumpHelper::verifyDumpSql($this->dbDump);
             DatabaseDumpHelper::readDumpSql(

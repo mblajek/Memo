@@ -7,6 +7,7 @@ use App\Http\Permissions\PermissionObjectCreator;
 use App\Models\DbDump;
 use App\Models\User;
 use App\Services\Database\DatabaseDumpHelper;
+use App\Services\Database\DatabaseOperationLock;
 use FilesystemIterator;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Config;
@@ -28,6 +29,7 @@ trait DbDumpsTrait
 {
     private string $dbDumpsFile;
     private string $dumpsDir;
+    private string $queueFile;
     private string $fakeBinDir;
     private string|false $originalPath;
 
@@ -55,6 +57,10 @@ trait DbDumpsTrait
         $this->dumpsDir = sys_get_temp_dir() . '/db_dumps_dir_test_' . Str::random(8);
         mkdir($this->dumpsDir);
         Config::set('app.db.dump_path', $this->dumpsDir);
+        // Not the queue of the configured dumps directory, which the commands look into.
+        $this->queueFile = "{$this->dumpsDir}/queue.db";
+        Config::set('database.connections.queue.database', $this->queueFile);
+        DB::purge('queue');
         Config::set('app.db.dump_password', 'test-dump-password');
         Config::set('app.db.backup_auth', null);
 
@@ -71,6 +77,7 @@ trait DbDumpsTrait
         PermissionMiddleware::setPermissions(null);
         putenv(($this->originalPath === false) ? 'PATH' : "PATH={$this->originalPath}");
         DB::purge('db_dumps');
+        DB::purge('queue');
         unlink($this->dbDumpsFile);
         self::removeDir($this->dumpsDir);
         self::removeDir($this->fakeBinDir);
@@ -110,6 +117,19 @@ trait DbDumpsTrait
             'is_backuped' => false,
         ]);
         return $id;
+    }
+
+    /**
+     * Takes the lock of the database operations the way another process holds it: on a file of its own, so that
+     * the code under test, in this process, does not take it for its own.
+     *
+     * @return resource the locked file, which keeps the lock until closed
+     */
+    private function holdOperationLock()
+    {
+        $lock = fopen(DatabaseOperationLock::path(), 'c');
+        $this->assertTrue(flock($lock, LOCK_EX | LOCK_NB));
+        return $lock;
     }
 
     /** Writes the archive of the dump the way dumping does, unless another file or password is given. */

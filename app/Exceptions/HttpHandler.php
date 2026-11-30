@@ -21,7 +21,13 @@ use Throwable;
 
 class HttpHandler extends ExceptionHandler
 {
-    private array $fatalErrorHandlers = [];
+    /**
+     * Static, so that they are not registered on another handler: on the command line of the dev environment,
+     * the one in the container is Collision's, which wraps this one, and reports through it.
+     *
+     * @var list<Closure>
+     */
+    private static array $fatalErrorHandlers = [];
 
     /**
      * A list of exception types with their corresponding custom log levels.
@@ -52,15 +58,15 @@ class HttpHandler extends ExceptionHandler
         'password_confirmation',
     ];
 
-    public function registerFatalErrorHandler(Closure $handler): void
+    public static function registerFatalErrorHandler(Closure $handler): void
     {
-        $this->fatalErrorHandlers[] = $handler;
+        self::$fatalErrorHandlers[] = $handler;
     }
 
-    public function unregisterFatalErrorHandler(Closure $handler): void
+    public static function unregisterFatalErrorHandler(Closure $handler): void
     {
-        $this->fatalErrorHandlers = array_values(
-            array_filter($this->fatalErrorHandlers, fn(Closure $registered) => $registered !== $handler),
+        self::$fatalErrorHandlers = array_values(
+            array_filter(self::$fatalErrorHandlers, fn(Closure $registered) => $registered !== $handler),
         );
     }
 
@@ -76,7 +82,7 @@ class HttpHandler extends ExceptionHandler
         });
 
         $this->reportable(function (FatalError $e) {
-            foreach ($this->fatalErrorHandlers as $fatalErrorHandler) {
+            foreach (self::$fatalErrorHandlers as $fatalErrorHandler) {
                 $fatalErrorHandler($e);
             }
         });

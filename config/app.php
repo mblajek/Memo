@@ -22,6 +22,8 @@ return [
     'user_timezone' => Env::get('APP_USER_TIMEZONE', 'Europe/Warsaw'),
     /* base URL of the remote help documents */
     'docs_url' => Env::get('DOCS_URL'),
+    /* base64 of the key that checks the signatures of releases before they are installed, see ReleaseSignature */
+    'release_public_key' => Env::get('APP_RELEASE_PUBLIC_KEY'),
 
     'locale' => 'pl_PL',
     'available_locales' => ['pl_PL'],

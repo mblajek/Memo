@@ -56,6 +56,10 @@ class InteractiveCommandsTest extends TestCase
         $dbDumpsFile = tempnam(sys_get_temp_dir(), 'db_dumps_test_');
         Config::set('database.connections.db_dumps.database', $dbDumpsFile);
         DB::purge('db_dumps');
+        // For the lock of the database operations, which the restore takes.
+        $dumpsDir = sys_get_temp_dir() . '/db_dumps_dir_test_' . Str::random(8);
+        mkdir($dumpsDir);
+        Config::set('app.db.dump_path', $dumpsDir);
         try {
             Schema::connection('db_dumps')->create('db_dumps', function (Blueprint $table) {
                 $table->char('id', 36);
@@ -102,6 +106,8 @@ class InteractiveCommandsTest extends TestCase
         } finally {
             DB::purge('db_dumps');
             unlink($dbDumpsFile);
+            array_map(unlink(...), glob("$dumpsDir/*"));
+            rmdir($dumpsDir);
         }
     }
 }

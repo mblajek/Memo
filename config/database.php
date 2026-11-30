@@ -11,6 +11,13 @@ return [
             'database' => Env::get('APP_DB_DUMP_PATH')
                 ? (Env::getOrFail('APP_DB_DUMP_PATH') . '/db_dumps.db') : null,
         ],
+        // The queue of dumps and restores, see DatabaseQueue.
+        'queue' => [
+            'driver' => 'sqlite',
+            'database' => Env::get('APP_DB_DUMP_PATH')
+                ? (Env::getOrFail('APP_DB_DUMP_PATH') . '/queue.db') : null,
+            'busy_timeout' => 10_000,
+        ],
         'integration_events' => [
             'driver' => 'sqlite',
             'database' => Env::get('APP_EVENTS_DB_PATH')

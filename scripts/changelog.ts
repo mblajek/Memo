@@ -24,7 +24,7 @@ function compareMinorVersions([aMajor, aMinor]: MinorVersion, [bMajor, bMinor]: 
 
 const apiControllerCode = await Deno.readTextFile(API_CONTROLLER_PATH);
 const versionMatch = apiControllerCode.match(
-  /^\s+final public const string VERSION = '(?<major>\d+)\.(?<minor>\d+)\.\d+';$/m,
+  /^\s+final public const string VERSION = '(?<major>\d+)\.(?<minor>\d+)\.x';$/m,
 )?.groups;
 if (!versionMatch?.major || !versionMatch.minor) {
   throw new Error(`Cannot find version info in ${API_CONTROLLER_PATH}`);
@@ -42,13 +42,13 @@ const releaseBranches = (
     const v = parseMinorVersion(branch.slice(RELEASE_BRANCH_PREFIX.length));
     return v ? [{branch, v}] : [];
   });
-const previousReleaseBranch =
-  releaseBranches
-    .filter(({v}) => compareMinorVersions(v, currentVersion) < 0)
-    .sort((a, b) => compareMinorVersions(a.v, b.v))
-    .at(-1)?.branch ??
-  // The last release before the release/x.y branches.
-  "origin/master";
+const previousReleaseBranch = releaseBranches
+  .filter(({v}) => compareMinorVersions(v, currentVersion) < 0)
+  .sort((a, b) => compareMinorVersions(a.v, b.v))
+  .at(-1)?.branch;
+if (!previousReleaseBranch) {
+  throw new Error(`Cannot find a ${RELEASE_BRANCH_PREFIX}x.y branch older than ${version}`);
+}
 console.log(`Previous release branch: ${previousReleaseBranch}`);
 
 const gitLog = Array.from(

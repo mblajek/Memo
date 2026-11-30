@@ -1,5 +1,24 @@
 <?php
 
+/*
+ * Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4]
+ *
+ * Builds a production release of the current branch as release/memo-1.2.3.zip: pulls the branch, checks and tests
+ * the code, builds it, and copies it to release/memo-1.2.3, where it installs the production dependencies.
+ * The working copy keeps its dev dependencies, also when the build fails or is interrupted.
+ *
+ * With a tag (the "v" may be omitted), the build gets its version, and after a successful build the tag is
+ * created on HEAD and pushed. The tag must match ApiController::VERSION, and be built on its release/x.y branch.
+ * Building an existing tag again is allowed on the commit it points to. Without a tag, the version is "dev",
+ * and the release is release/memo-dev.zip.
+ *
+ * A tagged release is signed, as release/memo-1.2.3.zip.sig (see App\Utils\ReleaseSignature), with the key
+ * from .release-signing.key, whose public key the servers have as APP_RELEASE_PUBLIC_KEY.
+ * A release without a tag is not signed, so it cannot be installed by the app.
+ */
+
+use App\Utils\ReleaseSignature;
+
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
 
@@ -20,11 +39,11 @@ ini_set('display_errors', 1);
     }
 
 
-    $exec = function (string $command, bool $noSkip = true, bool $echoOutput = false) use ($exit, $formatTime): void {
+    $exec = function (string $command, bool $noSkip = true, bool $echoOutput = false) use ($exit, $formatTime): array {
         echo str_pad("\n> $command ", 75, '.') . ' ';
         if (!$noSkip) {
             echo '(skipped)';
-            return;
+            return [];
         }
         $execStartTime = microtime(true);
         // No stdin — an interactive prompt would hang forever with its question invisible in the pipe.
@@ -36,56 +55,35 @@ ini_set('display_errors', 1);
         if ($echoOutput) {
             echo "\n" . implode("\n", array_map(fn(string $line) => "| $line", $output ?: ['(no output)']));
         }
+        return $output;
     };
 
-    /** @var array{pull:bool,dev:bool,prod:bool,release:bool,zip:bool} $config */
-    $config = (function () use ($exit): array {
-        $envConfig = 'APP_BUILD_RELEASE';
-        $config = array_fill_keys(['pull', 'dev', 'prod', 'release', 'zip'], false);
-        $finalConfig = null;
-        foreach (file('.env') as $line) {
-            $line = trim($line);
-            if (!preg_match("/^$envConfig=(['\"]?)([a-z,]*)(['\"]?)(.*)$/", $line, $match)) {
-                continue;
-            }
-            if (is_array($finalConfig)) {
-                $exit("Duplicate env $envConfig");
-            }
-            if (($match[1] !== $match[3]) || ($match[4] !== '')) {
-                $exit("Invalid env $envConfig format: {$match[1]}{$match[2]}{$match[3]}{$match[4]}");
-            }
-            foreach (explode(',', $match[2]) as $param) {
-                if (($paramValue = ($config[$param] ?? null)) !== false) {
-                    $param = ($param === '') ? '""' : $param;
-                    if ($paramValue) {
-                        $exit("Duplicate env $envConfig parameter: $param");
-                    } else {
-                        $paramOptions = implode(',', array_keys($config));
-                        $exit("Invalid env $envConfig parameter ($paramOptions): $param");
-                    }
-                }
-                $config[$param] = true;
-            }
-            foreach (
-                [
-                    ['dev', false, 'prod', true],
-                    ['prod', true, 'dev', false],
-                    ['release', true, 'prod', true],
-                    ['zip', true, 'release', true],
-                ] as [$condParam, $condValue, $ruleParam, $ruleValue]
-            ) {
-                if ($config[$condParam] === $condValue && $config[$ruleParam] !== $ruleValue) {
-                    $exit(
-                        "For env $envConfig parameters:"
-                        . ($condValue ? '' : ' no') . " \"$condParam\" requires"
-                        . ($ruleValue ? '' : ' no') . " \"$ruleParam\"",
-                    );
-                }
-            }
-            $finalConfig = $config;
+    /** A step done here rather than by a command, shown the same way. */
+    $step = function (string $label, Closure $step) use ($exit, $formatTime): mixed {
+        echo str_pad("\n> $label ", 75, '.') . ' ';
+        $stepStartTime = microtime(true);
+        try {
+            $result = $step();
+        } catch (Throwable $exception) {
+            $exit($exception->getMessage());
         }
-        return $finalConfig ?? $exit("Missing env $envConfig");
+        echo 'OK ' . str_pad("({$formatTime($stepStartTime)})", 8, ' ', STR_PAD_LEFT);
+        return $result;
+    };
+
+    $tag = (function () use ($exit): ?string {
+        $args = array_slice($_SERVER['argv'], 1);
+        if (!$args) {
+            return null;
+        }
+        if (count($args) > 1 || !preg_match('/^v?(\d+\.\d+\.\d+(?:-rc\d+)?)$/', $args[0], $match)) {
+            $exit('Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4]');
+        }
+        return "v{$match[1]}";
     })();
+    $version = $tag ? substr($tag, 1) : 'dev';
+    $releaseName = "memo-$version";
+    $releaseDir = "release/$releaseName";
 
     $knownPublicFiles = array_fill_keys([
         'public/.htaccess',
@@ -146,23 +144,61 @@ ini_set('display_errors', 1);
         return $branch;
     };
 
+    /** Checks that the tag can be put on HEAD. Returns whether it is there already (the tag is built again). */
+    $verifyTag = function (string $tag) use ($exec, $exit): bool {
+        $minorVersion = preg_replace('/^v(\d+\.\d+)\..+$/', '$1', $tag);
+        $apiControllerCode = file_get_contents('app/Http/Controllers/ApiController.php');
+        if (!preg_match("/^\s+final public const string VERSION = '(\d+\.\d+)\.x';$/m", $apiControllerCode, $match)) {
+            $exit('Cannot find VERSION in ApiController');
+        }
+        if ($match[1] !== $minorVersion) {
+            $exit("Tag $tag does not match ApiController::VERSION {$match[1]}.x");
+        }
+        $branch = $exec('git rev-parse --abbrev-ref HEAD')[0] ?? '';
+        if ($branch !== "release/$minorVersion") {
+            $exit("Tag $tag must be built on branch release/$minorVersion, not $branch");
+        }
+        if (($exec('git rev-list --count @{upstream}..HEAD')[0] ?? '') !== '0') {
+            $exit("Branch $branch has commits that are not pushed");
+        }
+        if (!$exec("git tag --list $tag")) {
+            return false;
+        }
+        if (!in_array($tag, $exec('git tag --points-at HEAD'), true)) {
+            $exit("Tag $tag already exists on another commit");
+        }
+        return true;
+    };
+
+    $exec('git pull --ff-only', echoOutput: true);
+    // All the tags of origin, so that the tag is checked also against one made elsewhere. One there on another commit
+    // than here fails the fetch, as it would replace the one here.
+    $exec('git fetch --tags origin', (bool)$tag);
+    $tagExists = $tag && $verifyTag($tag);
+    // Read before the build, so that a missing key does not show only at its end. The class is loaded only now,
+    // from the code that is built, after the pull.
+    $signingKey = $tag ? $step('read the signing key', function (): string {
+        require_once 'app/Utils/ReleaseSignature.php';
+        if (!file_exists('.release-signing.key')) {
+            throw new RuntimeException('There is no .release-signing.key, make it with php scripts/release_signing_key.php');
+        }
+        return ReleaseSignature::readSecretKey('.release-signing.key');
+    }) : null;
+
     $exec('rm -rf release');
-    $exec('mkdir -p release/memo/', $config['release']);
-    $exec('git pull', $config['pull'], echoOutput: true);
+    $exec("mkdir -p $releaseDir/");
     $exec('composer install -n -q');
 
-    $exec('php vendor/bin/pint --test', $config['release']);
-    $exec('php -d memory_limit=512M vendor/bin/phpstan', $config['release']);
-    $exec('php vendor/bin/phpunit', $config['release']);
+    $exec('php vendor/bin/pint --test');
+    $exec('php -d memory_limit=512M vendor/bin/phpstan');
+    $exec('php vendor/bin/phpunit');
 
-    $exec('composer install -n -q --no-dev', $config['prod']);
     $exec('pnpm run build');
 
     $exec('pnpm audit --prod',  echoOutput: true);
-    $exec('composer audit -f plain --abandoned=report',  echoOutput: true);
+    $exec('composer audit --no-dev -f plain --abandoned=report',  echoOutput: true);
 
     $exec('php artisan l5-swagger:generate');
-    $exec('php artisan cache:clear');
 
     $exec('touch storage/app/fresh-release.txt');
     $exec('git log -1 --format="%H%n%ci" > storage/app/git-version.txt');
@@ -171,21 +207,52 @@ ini_set('display_errors', 1);
     $scanPublic($scanPublic);
     $branch = $verifyGit();
 
-    $exec('cp -r app/ bootstrap/ config/ database/ release/memo/', $config['release']);
-    $exec('cp -r public/ resources/ routes/ storage/ release/memo/', $config['release']);
-    $exec('cp -r vendor/ artisan composer.json release/memo/', $config['release']);
-    $exec('rm -rf release/memo/storage/logs/*.log', $config['release']);
-    $exec('rm -rf release/memo/database/dumps', $config['release']);
-    $exec('rm -rf release/memo/database/integration_events', $config['release']);
-    $exec('rm -rf release/memo/public/storage/*', $config['release']);
-    $exec('rm -f release/memo/app/Console/Commands/DevCommand.php', $config['release']);
+    $exec("cp -r app/ bootstrap/ config/ database/ $releaseDir/");
+    $exec("cp -r public/ resources/ routes/ storage/ $releaseDir/");
+    $exec("cp artisan composer.json composer.lock $releaseDir/");
+    $exec("rm -rf $releaseDir/storage/logs/*.log");
+    // Sessions, compiled views and cache of the working copy.
+    $exec("find $releaseDir/storage/framework -type f ! -name .gitignore -delete");
+    $exec("rm -rf $releaseDir/database/dumps");
+    $exec("rm -rf $releaseDir/database/integration_events");
+    $exec("rm -rf $releaseDir/public/storage/*");
+    $exec("rm -f $releaseDir/app/Console/Commands/DevCommand.php");
+    // In the release only, so that the working copy stays "dev" (see App\Utils\AppVersion), as does a release without
+    // a tag, which has no file.
+    $exec("rm -f $releaseDir/storage/app/app-version.txt");
+    $exec("echo $version > $releaseDir/storage/app/app-version.txt", (bool)$tag);
 
-    $exec('cd release && zip -r4 memo.zip memo/', $config['zip']);
+    // No scripts, as artisan (package:discover) cannot run there without .env. The manifests copied from the working
+    // copy list its dev packages, so they go. The package manifest is built here, as the app would only build it if
+    // it was missing on the server. The compiled services manifest is compiled by the app when its providers change.
+    $exec("cd $releaseDir && composer install -n -q --no-dev --no-scripts");
+    $exec("rm -f $releaseDir/bootstrap/cache/*.php");
+    $exec("cd $releaseDir && php -r " . escapeshellarg(
+        'require "vendor/autoload.php"; (new Illuminate\Foundation\PackageManifest('
+        . 'new Illuminate\Filesystem\Filesystem(), getcwd(), getcwd() . "/bootstrap/cache/packages.php"))->build();',
+    ));
 
-    $exec('composer install -n -q', $config['prod']); // install dev after no-dev
+    $exec("cd release && zip -r4 $releaseName.zip $releaseName/");
+    if ($signingKey !== null) {
+        $step("sign release/$releaseName.zip", function () use ($releaseName, $version, $signingKey): void {
+            $archive = "release/$releaseName.zip";
+            $signature = ReleaseSignature::sign($archive, $version, $signingKey);
+            if (file_put_contents("$archive.sig", $signature) === false) {
+                throw new RuntimeException("Cannot write $archive.sig");
+            }
+            // As the server will check it.
+            ReleaseSignature::verify($archive, file_get_contents("$archive.sig"), ReleaseSignature::publicKeyOf($signingKey));
+        });
+    }
+
+    if ($tag) {
+        $exec("git tag $tag", !$tagExists);
+        $exec("git push origin $tag", echoOutput: true);
+    }
 
     echo "\n";
 
-
-    echo "\n\nBuild finished for branch {$color($branch, $branch === 'master')} ({$formatTime($startTime)})\n\n";
+    $built = $tag ? "tag {$color($tag, !str_contains($tag, '-rc'))}" : "no tag (version {$color('dev')})";
+    $files = "release/$releaseName.zip" . ($signingKey !== null ? ' and .sig' : ' (not signed)');
+    echo "\n\nBuild finished for branch $branch, $built: $files ({$formatTime($startTime)})\n\n";
 })();

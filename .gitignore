@@ -30,3 +30,5 @@ yarn-error.log
 /database/integration_events/*.*
 /release
 /local
+# The secret key that signs releases, see scripts/release_signing_key.php.
+/.release-signing.key

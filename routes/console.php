@@ -1,6 +1,8 @@
 <?php
 
+use App\Console\Commands\DatabaseQueueWorkCommand;
 use App\Console\Commands\SendNotificationsCommand;
+use App\Services\Database\DatabaseQueue;
 use App\Utils\Date\DateHelper;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
@@ -25,7 +27,15 @@ Artisan::command('fz:hash', function (): void {
 Schedule::command(SendNotificationsCommand::SIGNATURE)->everyMinute();
 
 if (Config::get('app.db.dump_at')) {
-    Schedule::command('fz:db-dump auto')
+    Schedule::call(DatabaseQueue::pushNightlyDump(...))
+        ->name('nightly database dump')
         ->timezone(DateHelper::getUserTimezone())
         ->dailyAt(Config::string('app.db.dump_at'));
 }
+
+// The worker of the dumps and restores, started only when there is something to do. After the nightly dump,
+// so that it starts the same minute.
+Schedule::command(DatabaseQueueWorkCommand::SIGNATURE)
+    ->everyMinute()
+    ->when(DatabaseQueue::hasJobs(...))
+    ->runInBackground();

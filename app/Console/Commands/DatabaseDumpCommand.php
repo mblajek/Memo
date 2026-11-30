@@ -10,42 +10,25 @@ use App\Models\DbDump;
 use App\Services\Database\DatabaseDumpHelper;
 use App\Services\Database\DatabaseDumpsService;
 use App\Services\Database\DatabaseDumpStatus;
+use App\Services\Database\DatabaseOperationLock;
+use App\Services\Database\DatabaseQueue;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
+use Symfony\Component\Console\Output\OutputInterface;
 
 class DatabaseDumpCommand extends Command
 {
-    protected $signature = 'fz:db-dump {mode}';
+    public const string NAME = 'fz:db-dump';
+
+    protected $signature = self::NAME . '
+        {mode}
+        {--id : On success, print only the id of the dump, e.g. for an update to restore it if it fails}';
     protected $description = 'Make zipped database dump with password';
 
     public function handle(DatabaseDumpsService $databaseDumpService): int
     {
         DatabaseDumpHelper::checkDumpsEnabled();
-        PermissionMiddleware::setPermissions(PermissionObjectCreator::makeSystem());
-
-        // A job that gets killed leaves its row `creating` or `restoring` forever, so such rows are marked as
-        // failed here. But the same statuses are also on the rows of jobs that are running right now, which must be
-        // left alone. A running job holds the lock of the database it works on, so a row is marked only when no job
-        // can be running on its database:
-        // - a `creating` row, when its source database (`is_from_rc`) is not locked;
-        // - a `restoring` row, when neither database is locked, as the row does not record which database it is
-        //   being restored to.
-        // A job can still start right after the check and have its row marked. This is harmless: the job sets the
-        // final status of its row when it ends.
-        $isRcOfIdleDatabases = array_values(array_filter(
-            [false, true],
-            fn(bool $isRc): bool => !DatabaseDumpHelper::isDatabaseBusy(isRc: $isRc),
-        ));
-        DbDump::query()
-            ->where('status', DatabaseDumpStatus::creating)
-            ->whereIn('is_from_rc', $isRcOfIdleDatabases)
-            ->update(['status' => DatabaseDumpStatus::create_error]);
-        if (count($isRcOfIdleDatabases) === 2) {
-            DbDump::query()
-                ->where('status', DatabaseDumpStatus::restoring)
-                ->update(['status' => DatabaseDumpStatus::restore_error]);
-        }
 
         $env = $this->argument('mode');
         if ($env !== 'rc' && $env !== 'prod' && $env !== 'std' && $env !== 'auto') {
@@ -59,30 +42,69 @@ class DatabaseDumpCommand extends Command
         $restoreRc = ($env === 'std') || ($env === 'auto' && Config::boolean('app.db.rc_restore'));
         $isFromRc = ($env === 'rc');
 
+        PermissionMiddleware::setPermissions(PermissionObjectCreator::makeSystem());
+        // For the dump and the restore to rc together, so that nothing runs in between.
+        return DatabaseOperationLock::hold(
+            fn(): int => $this->dump($databaseDumpService, isFromRc: $isFromRc, restoreRc: $restoreRc),
+        );
+    }
+
+    private function dump(DatabaseDumpsService $databaseDumpService, bool $isFromRc, bool $restoreRc): int
+    {
+        $this->failAbandonedDumps();
+
         $dbDumpJob = $databaseDumpService->create(isFromRc: $isFromRc);
         Bus::dispatchSync($dbDumpJob);
         $dbDump = $dbDumpJob->dbDump;
 
         if ($dbDump->status !== DatabaseDumpStatus::created) {
-            $this->error($dbDump->status->name);
+            $this->error($dbDump->status->name, OutputInterface::VERBOSITY_QUIET);
             return self::FAILURE;
         }
-        $this->line(
-            "{$dbDump->name} {$dbDump->status->name}"
-            . ($dbDump->is_backuped ? ' and backuped' : ''),
-        );
+        $printId = $this->option('id');
+        if (!$printId) {
+            $this->line(
+                "{$dbDump->name} {$dbDump->status->name}"
+                . ($dbDump->is_backuped ? ' and backuped' : ''),
+            );
+        }
 
         if ($restoreRc) {
             $dbRestoreJob = $databaseDumpService->restore($dbDump, isToRc: true);
             Bus::dispatchSync($dbRestoreJob);
 
             if ($dbDump->status !== DatabaseDumpStatus::created) {
-                $this->error($dbDump->status->name);
+                $this->error($dbDump->status->name, OutputInterface::VERBOSITY_QUIET);
                 return self::FAILURE;
             }
-            $this->line(' ... and restored to rc');
+            if (!$printId) {
+                $this->line(' ... and restored to rc');
+            }
         }
 
+        if ($printId) {
+            // Also with --quiet, as a script that asks for the id needs nothing else.
+            $this->line($dbDump->id, verbosity: OutputInterface::VERBOSITY_QUIET);
+        }
         return self::SUCCESS;
+    }
+
+    /**
+     * A job that gets killed leaves its row creating or restoring forever, so such rows are marked as failed here.
+     * Under the lock of the operations, no other job is running, so only the rows of the jobs in the queue are left
+     * alone: those wait for its worker, which also fails them itself if their worker got killed.
+     */
+    private function failAbandonedDumps(): void
+    {
+        $queuedIds = DatabaseQueue::queuedDbDumpIds();
+        foreach ([
+            [DatabaseDumpStatus::creating, DatabaseDumpStatus::create_error],
+            [DatabaseDumpStatus::restoring, DatabaseDumpStatus::restore_error],
+        ] as [$runningStatus, $errorStatus]) {
+            DbDump::query()
+                ->where('status', $runningStatus)
+                ->whereNotIn('id', $queuedIds)
+                ->update(['status' => $errorStatus]);
+        }
     }
 }
