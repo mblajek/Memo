@@ -24,6 +24,8 @@ return [
     'docs_url' => Env::get('DOCS_URL'),
     /* base64 of the key that checks the signatures of releases before they are installed, see ReleaseSignature */
     'release_public_key' => Env::get('APP_RELEASE_PUBLIC_KEY'),
+    /* the list of the releases the app can be updated to, with {{v}} for the installed version, see ReleaseList */
+    'releases_url' => Env::get('APP_RELEASES_URL'),
 
     'locale' => 'pl_PL',
     'available_locales' => ['pl_PL'],
@@ -39,6 +41,8 @@ return [
         'auto_migrate' => Env::get('APP_DB_ALWAYS_MIGRATE', false),
         'dump_at' => Env::get('APP_DB_DUMP_AT'),
         'dump_path' => Env::get('APP_DB_DUMP_PATH'),
+        /* dumps and restores asked for in the app run right after the response, without the queue, see DatabaseQueue */
+        'queue_sync' => (bool)Env::get('APP_DB_QUEUE_SYNC', false),
         'dump_password' => Env::get('APP_DB_DUMP_PASSWORD'),
         'rc_restore' => Env::get('APP_DB_RC_RESTORE'),
         'rc_password' => Env::get('APP_DB_RC_PASSWORD'),

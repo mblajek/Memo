@@ -1,8 +1,10 @@
 <?php
 
 use App\Console\Commands\DatabaseQueueWorkCommand;
+use App\Console\Commands\ReleaseInstallCommand;
 use App\Console\Commands\SendNotificationsCommand;
 use App\Services\Database\DatabaseQueue;
+use App\Services\Release\ReleaseInstallState;
 use App\Utils\Date\DateHelper;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
@@ -38,4 +40,10 @@ if (Config::get('app.db.dump_at')) {
 Schedule::command(DatabaseQueueWorkCommand::SIGNATURE)
     ->everyMinute()
     ->when(DatabaseQueue::hasJobs(...))
+    ->runInBackground();
+
+// The install of a release asked for in the app, which cannot do it itself, see ReleaseInstallState.
+Schedule::command(ReleaseInstallCommand::SIGNATURE . ' --requested')
+    ->everyMinute()
+    ->when(ReleaseInstallState::isRequested(...))
     ->runInBackground();

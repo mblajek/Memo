@@ -9,6 +9,7 @@
         "ext-json": "*",
         "ext-openssl": "*",
         "ext-pdo": "*",
+        "ext-sodium": "*",
         "ext-zip": "*",
         "darkaonline/l5-swagger": "^11.0",
         "laravel/framework": "^13.4",

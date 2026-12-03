@@ -3,13 +3,17 @@
 namespace App\Services\Database;
 
 use App\Console\Commands\DatabaseDumpCommand;
+use App\Exceptions\ExceptionFactory;
 use App\Exceptions\FatalExceptionFactory;
 use App\Services\Database\Jobs\AbstractDatabaseJob;
 use App\Services\Database\Jobs\DatabaseCommandJob;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use RuntimeException;
 use Throwable;
@@ -23,15 +27,44 @@ use Throwable;
  * The queue is a SQLite database next to the one of the dumps, not a table of the main database, as a restore
  * replaces the whole main database: it would bring back the jobs that were queued when the dump was made,
  * and drop the job of the restore itself.
+ *
+ * With APP_DB_QUEUE_SYNC there is no queue: a job asked for in the app runs right after the response, in the process
+ * of the web server, and the nightly dump runs right away. It is for a server whose dumps are small and wanted at
+ * once, e.g. the one of the integration tests, which dump and restore many times and cannot wait for the scheduler.
  */
 final class DatabaseQueue
 {
     public const string QUEUE_CONNECTION = 'database';
     private const string DB_CONNECTION = 'queue';
 
+    public static function isSync(): bool
+    {
+        return Config::boolean('app.db.queue_sync');
+    }
+
+    /**
+     * Called before the row of a dump or restore is saved. With APP_DB_QUEUE_SYNC, the job runs after the response,
+     * when a busy database can no longer be told, so it is told now. Through the queue, the job waits instead.
+     */
+    public static function checkNotBusy(): void
+    {
+        if (self::isSync() && DatabaseOperationLock::isHeldElsewhere()) {
+            ExceptionFactory::dbBusy()->throw();
+        }
+    }
+
     /** @throws Throwable when the job cannot be queued, and then a dump or restore is marked as failed */
     public static function push(object $job): void
     {
+        if (self::isSync()) {
+            // On the command line, e.g. in the tests, there is no response to wait for.
+            if (App::runningInConsole()) {
+                self::runNow($job);
+            } else {
+                App::terminating(fn() => self::runNow($job));
+            }
+            return;
+        }
         try {
             self::createDatabase();
             Queue::connection(self::QUEUE_CONNECTION)->push($job);
@@ -45,21 +78,46 @@ final class DatabaseQueue
     }
 
     /**
+     * Runs the job as the worker would, holding the lock of the operations. A job that fails marks its row itself,
+     * and is reported, as nobody waits for it, just like for a job of the queue.
+     */
+    private static function runNow(object $job): void
+    {
+        try {
+            DatabaseOperationLock::hold(
+                fn() => Bus::dispatchSync($job),
+                whenBusy: function () use ($job): void {
+                    // Taken in between, as it was free when the job was asked for (see checkNotBusy()).
+                    Log::warning('The lock of the operations is taken, so ' . $job::class . ' did not run');
+                    if ($job instanceof AbstractDatabaseJob) {
+                        $job->failed(ExceptionFactory::dbBusy());
+                    }
+                },
+            );
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
      * The nightly dump, which the scheduler runs (see routes/console.php), through the queue, so that it waits for
      * what was asked for before it. It is the backup of the database, so when the queue cannot take it, it is made
-     * right away.
+     * right away, as it is without a queue.
      */
     public static function pushNightlyDump(): void
     {
         $parameters = ['mode' => 'auto'];
-        try {
-            self::push(new DatabaseCommandJob(DatabaseDumpCommand::NAME, $parameters));
-        } catch (Throwable $exception) {
-            report($exception);
-            $code = Artisan::call(DatabaseDumpCommand::NAME, $parameters);
-            if ($code !== 0) {
-                throw new RuntimeException("The nightly dump ended with code $code: " . trim(Artisan::output()));
+        if (!self::isSync()) {
+            try {
+                self::push(new DatabaseCommandJob(DatabaseDumpCommand::NAME, $parameters));
+                return;
+            } catch (Throwable $exception) {
+                report($exception);
             }
+        }
+        $code = Artisan::call(DatabaseDumpCommand::NAME, $parameters);
+        if ($code !== 0) {
+            throw new RuntimeException("The nightly dump ended with code $code: " . trim(Artisan::output()));
         }
     }
 

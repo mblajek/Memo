@@ -2,13 +2,20 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Exceptions\ExceptionFactory;
 use App\Http\Controllers\ApiController;
 use App\Http\Permissions\Permission;
 use App\Models\Enums\AttributeTable;
 use App\Models\Member;
 use App\Models\StaffMember;
 use App\Rules\Valid;
+use App\Services\Database\DatabaseDumpHelper;
+use App\Services\Release\Release;
+use App\Services\Release\ReleaseInstaller;
+use App\Services\Release\ReleaseInstallState;
+use App\Services\Release\ReleaseList;
 use App\Tquery\Tables\LogTquery;
+use App\Utils\AppVersion;
 use App\Utils\Date\DateHelper;
 use App\Utils\Nullable;
 use Illuminate\Http\JsonResponse;
@@ -86,6 +93,37 @@ class DeveloperController extends ApiController
             ->update(['deactivated_at' => Nullable::call($data['deactivated_at'], DateHelper::zuluToDbString(...))]);
 
         return new JsonResponse(data: ['data' => (bool)$updated], status: 200);
+    }
+
+    // developer - no openapi
+    /** The installed version, the releases it can be updated to, and the last install asked for. */
+    public function releaseList(): JsonResponse
+    {
+        return new JsonResponse([
+            'data' => [
+                'version' => AppVersion::get(),
+                'releases' => array_map(fn(Release $release) => $release->toArray(), ReleaseList::fetch()),
+                'install' => DatabaseDumpHelper::dumpsEnabled() ? ReleaseInstallState::read() : null,
+            ],
+        ]);
+    }
+
+    // developer - no openapi
+    /**
+     * Asks for the install of a release. It is installed by a command, which the scheduler starts within a minute,
+     * as the app cannot write next to its own code; how it goes is told by releaseList().
+     */
+    public function releaseInstall(): JsonResponse
+    {
+        $version = $this->validate(['version' => Valid::trimmed()])['version'];
+        // The lock and the state of the install are next to the dumps.
+        DatabaseDumpHelper::checkDumpsEnabled();
+        ReleaseInstaller::checkEnabled();
+        ReleaseInstaller::checkNewer($version, AppVersion::tag());
+        $release = ReleaseList::find($version) ?? ExceptionFactory::releaseNotAvailable($version)->throw();
+        return new JsonResponse([
+            'data' => ReleaseInstallState::request($release, $this->getUserOrFail()->id),
+        ]);
     }
 
     // developer - no openapi

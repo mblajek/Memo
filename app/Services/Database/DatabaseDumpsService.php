@@ -9,14 +9,16 @@ use App\Services\Database\Jobs\DatabaseRestoreJob;
 use App\Utils\AppVersion;
 
 /**
- * Whether the database is busy is not asked here: asked for in the app, the job waits in the queue for whatever runs,
- * and the commands that run it right away hold the lock of the operations, see DatabaseOperationLock.
+ * Whether the database is busy is asked only without a queue (see DatabaseQueue::checkNotBusy()): through the queue,
+ * the job waits for whatever runs, and the commands that run it right away hold the lock of the operations,
+ * see DatabaseOperationLock.
  */
 class DatabaseDumpsService
 {
     public function create(bool $isFromRc): DatabaseDumpJob
     {
         DatabaseDumpHelper::checkDumpsEnabled();
+        DatabaseQueue::checkNotBusy();
 
         $dbDump = new DbDump();
         $dbDump->status = DatabaseDumpStatus::creating;
@@ -38,6 +40,7 @@ class DatabaseDumpsService
         if (!$isToRc) {
             DatabaseDumpHelper::checkFreshProdDump();
         }
+        DatabaseQueue::checkNotBusy();
 
         $dbDump->status = DatabaseDumpStatus::restoring;
         $dbDump->saveOrFail();

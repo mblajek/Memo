@@ -41,6 +41,12 @@ exception:
     invalid_db_dump_status: "Zrzut bazy nie może zostać załadowany, spróbuj ponownie później (status: {{status}})"
     db_dumps_disabled: "Funkcjonalność tworzenia, przywracania i przeglądania zrzutów bazy danych jest wyłączona"
     db_busy: "Tworzenie zrzutu tej bazy lub jej przywracanie jest już w toku, spróbuj ponownie za kilka minut"
+  release:
+    releases_disabled: "Aktualizacje aplikacji nie są skonfigurowane"
+    release_list_unavailable: "Nie udało się pobrać listy wydań"
+    release_not_available: "Wersja {{version}} nie jest dostępna do instalacji"
+    release_not_newer: "Wersja {{version}} nie jest nowsza od zainstalowanej wersji {{installed}}"
+    release_install_pending: "Aktualizacja jest już zlecona lub w toku"
   _unknown: "Błąd konfiguracji ({{text}})"
 
 passwords:

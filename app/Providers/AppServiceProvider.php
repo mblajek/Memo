@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Exceptions\FatalExceptionFactory;
 use App\Http\Middleware\StartSession;
 use App\Http\Permissions\PermissionMiddleware;
+use App\Services\Release\ReleaseInstaller;
 use App\Services\System\Translator;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Session\SessionManager;
@@ -37,6 +38,8 @@ class AppServiceProvider extends ServiceProvider
                 fn() => $app->make(CacheFactory::class),
             ),
         );
+        // Made by a factory, as it is configured with paths, which the tests replace.
+        $this->app->bind(ReleaseInstaller::class, ReleaseInstaller::make(...));
     }
 
     /**

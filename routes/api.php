@@ -86,6 +86,10 @@ Route::prefix('/v1')->group(function () {
             Route::get('/migrate/{hash?}', [DeveloperController::class, 'migrate']);
             Route::post('/overwrite-metadata', [DeveloperController::class, 'overwriteMetadata']);
             Route::post('/patch-staff', [DeveloperController::class, 'patchStaff']);
+            Route::prefix('/release')->group(function () {
+                Route::get('/', [DeveloperController::class, 'releaseList']);
+                Route::post('/install', [DeveloperController::class, 'releaseInstall']);
+            });
             Route::prefix('/log')->group(function () {
                 Route::get('/tquery', [DeveloperController::class, 'logTqueryGet']);
                 Route::post('/tquery', [DeveloperController::class, 'logTqueryPost']);

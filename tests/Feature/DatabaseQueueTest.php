@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Console\Commands\DatabaseQueueWorkCommand;
+use App\Exceptions\ApiFatalException;
 use App\Http\Permissions\PermissionMiddleware;
 use App\Models\DbDump;
 use App\Services\Database\DatabaseDumpsService;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
+use ReflectionProperty;
 use Tests\Helpers\DbDumpsTrait;
 use Tests\TestCase;
 use Throwable;
@@ -274,6 +276,128 @@ class DatabaseQueueTest extends TestCase
 
         $this->assertSame(DatabaseDumpStatus::created, DbDump::query()->sole()->status);
         Exceptions::assertReportedCount(1);
+    }
+
+    public function testDumpRunsAtOnceWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $this->fakeDump();
+        $job = (new DatabaseDumpsService())->create(isFromRc: false);
+
+        DatabaseQueue::push($job);
+
+        $this->assertSame(DatabaseDumpStatus::created, $this->dumpStatus($job->dbDump->id));
+        $this->assertFileDoesNotExist($this->queueFile);
+        $this->assertFalse(DatabaseQueue::hasJobs());
+    }
+
+    public function testDumpAskedForInTheAppRunsAtOnceWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $this->fakeDump();
+
+        $response = $this->postJson('/api/v1/admin/db-dump', ['isFromRc' => false]);
+
+        $response->assertOk();
+        $this->assertSame(DatabaseDumpStatus::created, $this->dumpStatus($response->json('data.id')));
+        $this->assertFileDoesNotExist($this->queueFile);
+    }
+
+    /** In the web server, the job runs when the app terminates, after the response was sent. */
+    public function testDumpAskedForInTheWebServerRunsAfterTheResponseWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $this->fakeDump();
+        $job = (new DatabaseDumpsService())->create(isFromRc: false);
+        $runningInConsole = new ReflectionProperty($this->app, 'isRunningInConsole');
+        $runningInConsole->setValue($this->app, false);
+        try {
+            DatabaseQueue::push($job);
+        } finally {
+            $runningInConsole->setValue($this->app, null);
+        }
+        $this->assertSame(DatabaseDumpStatus::creating, $this->dumpStatus($job->dbDump->id));
+
+        $this->app->terminate();
+
+        $this->assertSame(DatabaseDumpStatus::created, $this->dumpStatus($job->dbDump->id));
+    }
+
+    public function testRestoreRunsAtOnceWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $dumpId = $this->insertDbDump(self::DUMP_NAME);
+        $this->createDumpZip(self::DUMP_NAME, self::SQL);
+        $inputPath = $this->fakeOutputPath('input');
+        $this->fakeProgram('mariadb', "cat > '$inputPath'");
+
+        DatabaseQueue::push((new DatabaseDumpsService())->restore(DbDump::query()->findOrFail($dumpId), isToRc: true));
+
+        $this->assertSame(DatabaseDumpStatus::created, $this->dumpStatus($dumpId));
+        $this->assertNotNull(DbDump::query()->findOrFail($dumpId)->restored_rc_at);
+        $this->assertStringEqualsFile($inputPath, self::SQL);
+    }
+
+    /** The job would run after the response, where the error could not be told. */
+    public function testBusyDatabaseIsToldBeforeAnythingIsSavedWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $dumpId = $this->insertDbDump(self::DUMP_NAME);
+        $lock = $this->holdOperationLock();
+        try {
+            $this->postJson('/api/v1/admin/db-dump', ['isFromRc' => false])->assertStatus(409)
+                ->assertJsonPath('errors.0.code', 'exception.db.db_busy');
+            $this->postJson("/api/v1/admin/db-dump/$dumpId/restore", ['isToRc' => true])->assertStatus(409)
+                ->assertJsonPath('errors.0.code', 'exception.db.db_busy');
+        } finally {
+            fclose($lock);
+        }
+        $this->assertSame([DatabaseDumpStatus::created], DbDump::query()->pluck('status')->all());
+    }
+
+    /** Through the queue, the same job waits instead. */
+    public function testJobIsFailedWhenTheLockIsTakenInBetweenWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        $runsPath = $this->fakeOutputPath('runs');
+        $this->fakeDump($runsPath);
+        $job = (new DatabaseDumpsService())->create(isFromRc: false);
+        $lock = $this->holdOperationLock();
+        try {
+            DatabaseQueue::push($job);
+        } finally {
+            fclose($lock);
+        }
+
+        $this->assertSame(DatabaseDumpStatus::create_error, $this->dumpStatus($job->dbDump->id));
+        $this->assertFileDoesNotExist($runsPath);
+    }
+
+    /** As nobody waits for it after the response. */
+    public function testFailedJobIsReportedNotThrownWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        Exceptions::fake();
+        $this->fakeProgram('mariadb-dump', 'exit 1');
+        $job = (new DatabaseDumpsService())->create(isFromRc: false);
+
+        DatabaseQueue::push($job);
+
+        $this->assertSame(DatabaseDumpStatus::create_error, $this->dumpStatus($job->dbDump->id));
+        Exceptions::assertReported(ApiFatalException::class);
+    }
+
+    public function testNightlyDumpRunsAtOnceWithoutTheQueue(): void
+    {
+        Config::set('app.db.queue_sync', true);
+        Exceptions::fake();
+        $this->fakeDump();
+
+        DatabaseQueue::pushNightlyDump();
+
+        $this->assertSame(DatabaseDumpStatus::created, DbDump::query()->sole()->status);
+        $this->assertFileDoesNotExist($this->queueFile);
+        Exceptions::assertNothingReported();
     }
 
     private function workerEvent(): Event

@@ -112,6 +112,35 @@ class ExceptionFactory
         return new ApiException(409, 'exception.db.db_busy');
     }
 
+    public static function releasesDisabled(): ApiException
+    {
+        return new ApiException(409, 'exception.release.releases_disabled');
+    }
+
+    public static function releaseListUnavailable(): ApiException
+    {
+        return new ApiException(502, 'exception.release.release_list_unavailable');
+    }
+
+    public static function releaseNotAvailable(string $version): ApiException
+    {
+        return new ApiException(404, 'exception.release.release_not_available', ['version' => $version]);
+    }
+
+    public static function releaseNotNewer(string $version, string $installed): ApiException
+    {
+        return new ApiException(
+            409,
+            'exception.release.release_not_newer',
+            ['version' => $version, 'installed' => $installed],
+        );
+    }
+
+    public static function releaseInstallPending(): ApiException
+    {
+        return new ApiException(409, 'exception.release.release_install_pending');
+    }
+
     public static function unknownHttp(int $statusCode): ApiException
     {
         return new ApiException($statusCode, "exception.http.unknown_http");
