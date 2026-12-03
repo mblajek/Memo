@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 class ReleaseTest extends TestCase
 {
     private const string LIST_URL = 'https://example.com/memo-release/?after=0.23.1&type=prod';
+    private const string SIGNATURE = 'c2lnbmF0dXJl';
 
     public static function urls(): array
     {
@@ -27,37 +28,30 @@ class ReleaseTest extends TestCase
     #[DataProvider('urls')]
     public function testResolvesTheUrlAgainstTheList(mixed $url, ?string $expected): void
     {
-        $release = Release::fromEntry(['version' => '0.23.2', 'url' => $url], self::LIST_URL);
+        $release = Release::fromEntry(['version' => '0.23.2', 'url' => $url, 'signature' => self::SIGNATURE], self::LIST_URL);
         self::assertSame($expected, $release?->url);
     }
 
-    public function testSignatureIsNextToTheArchiveByDefault(): void
-    {
-        $release = Release::fromEntry(['version' => '0.23.2', 'url' => 'get.php?file=memo.zip'], self::LIST_URL);
-        self::assertSame('https://example.com/memo-release/get.php.sig?file=memo.zip', $release?->signatureUrl);
-    }
-
-    public function testSignatureCanBeElsewhere(): void
+    public function testTakesTheSignatureFromTheEntry(): void
     {
         $release = Release::fromEntry(
-            ['version' => '0.23.2', 'url' => 'memo.zip', 'signatureUrl' => 'sig/memo.json'],
+            ['version' => '0.23.2', 'url' => 'memo.zip', 'signature' => self::SIGNATURE],
             self::LIST_URL,
         );
-        self::assertSame('https://example.com/memo-release/sig/memo.json', $release?->signatureUrl);
+        self::assertSame(self::SIGNATURE, $release?->signature);
     }
 
     public static function notReleases(): array
     {
         return [
             'not an object' => ['0.23.2'],
-            'no version' => [['url' => 'memo.zip']],
-            'version with v' => [['version' => 'v0.23.2', 'url' => 'memo.zip']],
-            'version of dev' => [['version' => 'dev', 'url' => 'memo.zip']],
-            'no url' => [['version' => '0.23.2']],
-            'signature not a string' => [['version' => '0.23.2', 'url' => 'memo.zip', 'signatureUrl' => 1]],
-            'signature of another scheme' => [
-                ['version' => '0.23.2', 'url' => 'memo.zip', 'signatureUrl' => 'ftp://example.com/memo.zip.sig'],
-            ],
+            'no version' => [['url' => 'memo.zip', 'signature' => self::SIGNATURE]],
+            'version with v' => [['version' => 'v0.23.2', 'url' => 'memo.zip', 'signature' => self::SIGNATURE]],
+            'version of dev' => [['version' => 'dev', 'url' => 'memo.zip', 'signature' => self::SIGNATURE]],
+            'no url' => [['version' => '0.23.2', 'signature' => self::SIGNATURE]],
+            'no signature' => [['version' => '0.23.2', 'url' => 'memo.zip']],
+            'empty signature' => [['version' => '0.23.2', 'url' => 'memo.zip', 'signature' => '']],
+            'signature not a string' => [['version' => '0.23.2', 'url' => 'memo.zip', 'signature' => 1]],
         ];
     }
 
@@ -67,11 +61,12 @@ class ReleaseTest extends TestCase
         self::assertNull(Release::fromEntry($entry, self::LIST_URL));
     }
 
-    public function testKeepsTheOtherScalarFieldsAsDetails(): void
+    public function testShowsTheOtherScalarFieldsWithoutTheSignature(): void
     {
         $release = Release::fromEntry([
             'version' => '0.23.2-rc1',
             'url' => 'memo.zip',
+            'signature' => self::SIGNATURE,
             'type' => 'rc',
             'date' => '2026-11-30T22:12:57Z',
             'size' => 123,
@@ -87,7 +82,6 @@ class ReleaseTest extends TestCase
             'notes' => null,
             'version' => '0.23.2-rc1',
             'url' => 'https://example.com/memo-release/memo.zip',
-            'signatureUrl' => 'https://example.com/memo-release/memo.zip.sig',
         ], $release?->toArray());
     }
 }

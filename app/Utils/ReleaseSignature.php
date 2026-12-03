@@ -5,14 +5,16 @@ namespace App\Utils;
 use RuntimeException;
 
 /**
- * The signature of a release archive. scripts/build_release.php makes it for each tagged release, and the server
- * checks it before it installs the archive: with the code already installed there and the public key of its
- * configuration (APP_RELEASE_PUBLIC_KEY), never with the code of the archive, which is not yet known to be genuine.
- * The key is not in the code, so that whoever builds the releases has their own, and a leaked key can be replaced
- * on the servers without a release.
+ * The signature of a release archive. scripts/build_release.php makes it for each tagged release, and prints it with
+ * the entry of the release for the list of releases (see App\Services\Release\ReleaseList). The server checks it
+ * before it installs the archive: with the code already installed there and the public key of its configuration
+ * (APP_RELEASE_PUBLIC_KEY), never with the code of the archive, which is not yet known to be genuine. The key is not
+ * in the code, so that whoever builds the releases has their own, and a leaked key can be replaced on the servers
+ * without a release.
  *
  * Ed25519 over the version and the SHA-512 of the archive, so a signature fits neither another archive nor another
- * version. The signature file holds both, as JSON.
+ * version. It is short (base64 of 64 bytes), so it goes on the list next to the version, and the list itself need
+ * not be trusted: an entry that lies about its version or its archive does not match its signature.
  *
  * It uses no framework, as the build script loads this file on its own.
  */
@@ -20,52 +22,38 @@ final class ReleaseSignature
 {
     private const string FORMAT = 'memo-release-1';
 
-    /** @return string the contents of the signature file */
+    /** @return string base64 of the signature, as on the list of releases */
     public static function sign(string $archivePath, string $version, string $secretKey): string
     {
         self::checkVersion($version);
-        $sha512 = self::sha512($archivePath);
-        return json_encode([
-            'format' => self::FORMAT,
-            'version' => $version,
-            'sha512' => $sha512,
-            'signature' => base64_encode(sodium_crypto_sign_detached(self::message($version, $sha512), $secretKey)),
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        return base64_encode(sodium_crypto_sign_detached(
+            self::message($version, self::sha512($archivePath)),
+            $secretKey,
+        ));
     }
 
     /**
-     * @param string $signature the contents of the signature file
+     * @param string $signature base64, as on the list of releases
      * @param ?string $publicKey base64, as printed by scripts/release_signing_key.php
-     * @return string the version of the release
-     * @throws RuntimeException when the archive is not one signed with the key
+     * @throws RuntimeException when the archive is not the one signed with the key as the version
      */
-    public static function verify(string $archivePath, string $signature, ?string $publicKey): string
+    public static function verify(string $archivePath, string $version, string $signature, ?string $publicKey): void
     {
         if ($publicKey === null || $publicKey === '') {
             throw new RuntimeException('There is no public key to check the signature with');
         }
-        $data = json_decode($signature, associative: true);
-        $version = $data['version'] ?? null;
-        $sha512 = $data['sha512'] ?? null;
-        $signatureBytes = is_string($data['signature'] ?? null) ? base64_decode($data['signature'], strict: true) : false;
-        if (
-            ($data['format'] ?? null) !== self::FORMAT || !is_string($version) || !is_string($sha512)
-            || !is_string($signatureBytes) || strlen($signatureBytes) !== SODIUM_CRYPTO_SIGN_BYTES
-        ) {
-            throw new RuntimeException('Invalid signature file');
-        }
         self::checkVersion($version);
+        $signatureBytes = base64_decode($signature, strict: true);
+        if (!is_string($signatureBytes) || strlen($signatureBytes) !== SODIUM_CRYPTO_SIGN_BYTES) {
+            throw new RuntimeException('Invalid signature');
+        }
         $key = base64_decode($publicKey, strict: true);
         if (!is_string($key) || strlen($key) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
             throw new RuntimeException('Invalid public key');
         }
-        if (!sodium_crypto_sign_verify_detached($signatureBytes, self::message($version, $sha512), $key)) {
-            throw new RuntimeException('The signature is not one made with the key');
+        if (!sodium_crypto_sign_verify_detached($signatureBytes, self::message($version, self::sha512($archivePath)), $key)) {
+            throw new RuntimeException("The archive is not the one signed with the key as version $version");
         }
-        if (!hash_equals($sha512, self::sha512($archivePath))) {
-            throw new RuntimeException('The archive is not the signed one');
-        }
-        return $version;
     }
 
     /** Reads the secret key from its file, as scripts/release_signing_key.php writes it. */

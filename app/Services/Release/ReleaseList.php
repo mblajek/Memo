@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\Log;
  * The releases this server can be updated to, from the address in APP_RELEASES_URL. The address says which releases
  * the server is interested in, e.g. only the final ones, newer than the installed version, which takes the place of
  * {{v}}, as in "https://example.com/memo-release/?after={{v}}&type=prod". The list is a JSON array of objects with
- * "version" and "url", the address of the archive, and possibly other fields, shown as they are.
+ * "version", "url", the address of the archive, and "signature", as scripts/build_release.php prints them, and
+ * possibly other fields, shown as they are.
  *
  * Nothing on the list is trusted: the archive is installed only when its signature is right (see ReleaseInstaller).
  */

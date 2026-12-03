@@ -26,10 +26,14 @@ class ReleaseSignatureTest extends TestCase
         unlink($this->archive);
     }
 
-    private function assertRejected(string $signature, string $message, ?string $publicKey = null): void
-    {
+    private function assertRejected(
+        string $version,
+        string $signature,
+        string $message,
+        ?string $publicKey = null,
+    ): void {
         try {
-            ReleaseSignature::verify($this->archive, $signature, $publicKey ?? $this->publicKey);
+            ReleaseSignature::verify($this->archive, $version, $signature, $publicKey ?? $this->publicKey);
             self::fail('Not rejected');
         } catch (RuntimeException $e) {
             self::assertStringContainsString($message, $e->getMessage());
@@ -40,55 +44,53 @@ class ReleaseSignatureTest extends TestCase
     {
         foreach (['0.23.1', '0.23.1-rc2'] as $version) {
             $signature = ReleaseSignature::sign($this->archive, $version, $this->secretKey);
-            self::assertSame($version, ReleaseSignature::verify($this->archive, $signature, $this->publicKey));
+            ReleaseSignature::verify($this->archive, $version, $signature, $this->publicKey);
         }
+        $this->addToAssertionCount(2);
+    }
+
+    public function testSignatureIsShortEnoughForTheList(): void
+    {
+        self::assertSame(88, strlen(ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey)));
     }
 
     public function testRejectsAnotherArchive(): void
     {
         $signature = ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey);
         file_put_contents($this->archive, 'another archive');
-        $this->assertRejected($signature, 'not the signed one');
+        $this->assertRejected('0.23.1', $signature, 'not the one signed with the key as version 0.23.1');
     }
 
     public function testRejectsAnotherVersion(): void
     {
         $signature = ReleaseSignature::sign($this->archive, '0.23.1-rc2', $this->secretKey);
-        $this->assertRejected(str_replace('"0.23.1-rc2"', '"0.23.1"', $signature), 'not one made with the key');
-    }
-
-    public function testRejectsAnotherHash(): void
-    {
-        file_put_contents($this->archive, 'another archive');
-        $otherHash = hash_file('sha512', $this->archive);
-        file_put_contents($this->archive, 'the archive');
-        $signature = ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey);
-        $data = json_decode($signature, true);
-        $data['sha512'] = $otherHash;
-        $this->assertRejected(json_encode($data), 'not one made with the key');
+        $this->assertRejected('0.23.1', $signature, 'not the one signed with the key');
     }
 
     public function testRejectsAnotherKey(): void
     {
         $signature = ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey);
         $otherKey = ReleaseSignature::publicKeyOf(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()));
-        $this->assertRejected($signature, 'not one made with the key', $otherKey);
+        $this->assertRejected('0.23.1', $signature, 'not the one signed with the key', $otherKey);
     }
 
     public function testRejectsWithoutPublicKey(): void
     {
         $signature = ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey);
-        $this->assertRejected($signature, 'no public key', '');
+        $this->assertRejected('0.23.1', $signature, 'no public key', '');
     }
 
-    public function testRejectsInvalidSignatureFile(): void
+    public function testRejectsInvalidSignature(): void
     {
-        $this->assertRejected('', 'Invalid signature file');
-        $this->assertRejected('{"format":"memo-release-1","version":"0.23.1","sha512":"x"}', 'Invalid signature file');
-        $this->assertRejected(
-            '{"format":"other","version":"0.23.1","sha512":"x","signature":"' . base64_encode(str_repeat('x', 64)) . '"}',
-            'Invalid signature file',
-        );
+        $this->assertRejected('0.23.1', '', 'Invalid signature');
+        $this->assertRejected('0.23.1', 'not base64!', 'Invalid signature');
+        $this->assertRejected('0.23.1', base64_encode(str_repeat('x', 63)), 'Invalid signature');
+    }
+
+    public function testRejectsInvalidVersion(): void
+    {
+        $signature = ReleaseSignature::sign($this->archive, '0.23.1', $this->secretKey);
+        $this->assertRejected('v0.23.1', $signature, 'Invalid release version');
     }
 
     public function testSignsOnlyReleaseVersions(): void

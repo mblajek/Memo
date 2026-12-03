@@ -112,8 +112,8 @@ class ReleaseInstallTest extends TestCase
     }
 
     /**
-     * Builds the archive of a release, as build_release.php does, and serves it, together with its signature and
-     * its entry on the list.
+     * Builds the archive of a release, as build_release.php does, and serves it, with its entry on the list, which
+     * holds its signature.
      *
      * @param array<string, string> $files more files of the app
      */
@@ -138,12 +138,12 @@ class ReleaseInstallTest extends TestCase
         $zip->close();
 
         $this->served["memo-$version.zip"] = file_get_contents($archive);
-        $this->served["memo-$version.zip.sig"] = ReleaseSignature::sign(
-            $archive,
-            $signedVersion ?? $version,
-            $secretKey ?? $this->secretKey,
-        );
-        $this->served['list'][$version] = ['version' => $version, 'url' => "memo-$version.zip", 'type' => 'prod'];
+        $this->served['list'][$version] = [
+            'version' => $version,
+            'url' => "memo-$version.zip",
+            'signature' => ReleaseSignature::sign($archive, $signedVersion ?? $version, $secretKey ?? $this->secretKey),
+            'type' => 'prod',
+        ];
     }
 
     private function installedVersion(): string
@@ -159,10 +159,11 @@ class ReleaseInstallTest extends TestCase
 
     private function requestInstall(string $version): void
     {
-        ReleaseInstallState::request(
-            new Release($version, self::BASE_URL . "memo-$version.zip", self::BASE_URL . "memo-$version.zip.sig"),
-            User::SYSTEM,
-        );
+        // As the app asks for it, from the entry on the list. Without one, as for an archive that is not served.
+        $release = isset($this->served['list'][$version])
+            ? Release::fromEntry($this->served['list'][$version], self::BASE_URL)
+            : new Release($version, self::BASE_URL . "memo-$version.zip", base64_encode(str_repeat("\0", 64)));
+        ReleaseInstallState::request($release, User::SYSTEM);
     }
 
     private function runRequested(): int
@@ -279,9 +280,12 @@ class ReleaseInstallTest extends TestCase
         return [
             'signed with another key' => [
                 ['secretKey' => sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair())],
-                'The signature is not one made with the key',
+                'not the one signed with the key as version 0.23.2',
             ],
-            'signed as another version' => [['signedVersion' => '0.23.3'], 'The archive is signed as 0.23.3'],
+            'signed as another version' => [
+                ['signedVersion' => '0.23.3'],
+                'not the one signed with the key as version 0.23.2',
+            ],
             'another version inside' => [['versionInArchive' => '0.23.3'], 'The archive is of version 0.23.3'],
         ];
     }
@@ -307,6 +311,24 @@ class ReleaseInstallTest extends TestCase
 
         self::assertSame(ReleaseInstallState::FAILED, ReleaseInstallState::read()['status']);
         self::assertSame([], $this->workDirEntries());
+    }
+
+    public function testTellsWhichDirectoryItCannotMake(): void
+    {
+        $this->serveRelease('0.23.2');
+        $this->requestInstall('0.23.2');
+        chmod($this->homeDir, 0500);
+        try {
+            self::assertSame(1, $this->runRequested());
+        } finally {
+            chmod($this->homeDir, 0700);
+        }
+
+        self::assertSame(
+            "Cannot make $this->workDir: mkdir(): Permission denied",
+            ReleaseInstallState::read()['error'],
+        );
+        self::assertSame('0.23.1', $this->installedVersion());
     }
 
     public function testRefusesAVersionThatIsNotNewer(): void
@@ -382,7 +404,6 @@ class ReleaseInstallTest extends TestCase
             'type' => 'prod',
             'version' => '0.23.2',
             'url' => self::BASE_URL . 'memo-0.23.2.zip',
-            'signatureUrl' => self::BASE_URL . 'memo-0.23.2.zip.sig',
         ], $response->json('data.releases.0'));
         self::assertCount(1, $response->json('data.releases'));
         self::assertNull($response->json('data.install'));

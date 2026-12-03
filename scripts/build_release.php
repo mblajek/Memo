@@ -12,8 +12,9 @@
  * Building an existing tag again is allowed on the commit it points to. Without a tag, the version is "dev",
  * and the release is release/memo-dev.zip.
  *
- * A tagged release is signed, as release/memo-1.2.3.zip.sig (see App\Utils\ReleaseSignature), with the key
- * from .release-signing.key, whose public key the servers have as APP_RELEASE_PUBLIC_KEY.
+ * A tagged release is signed (see App\Utils\ReleaseSignature) with the key from .release-signing.key, whose public
+ * key the servers have as APP_RELEASE_PUBLIC_KEY. The signature is printed in the entry of the release for the list
+ * of releases (see App\Services\Release\ReleaseList), to be published there together with the archive.
  * A release without a tag is not signed, so it cannot be installed by the app.
  */
 
@@ -233,17 +234,17 @@ ini_set('display_errors', 1);
     ));
 
     $exec("cd release && zip -r4 $releaseName.zip $releaseName/");
-    if ($signingKey !== null) {
-        $step("sign release/$releaseName.zip", function () use ($releaseName, $version, $signingKey): void {
+    $listEntry = ($signingKey === null) ? null
+        : $step("sign release/$releaseName.zip", function () use ($releaseName, $version, $signingKey): string {
             $archive = "release/$releaseName.zip";
             $signature = ReleaseSignature::sign($archive, $version, $signingKey);
-            if (file_put_contents("$archive.sig", $signature) === false) {
-                throw new RuntimeException("Cannot write $archive.sig");
-            }
             // As the server will check it.
-            ReleaseSignature::verify($archive, file_get_contents("$archive.sig"), ReleaseSignature::publicKeyOf($signingKey));
+            ReleaseSignature::verify($archive, $version, $signature, ReleaseSignature::publicKeyOf($signingKey));
+            return json_encode(
+                ['version' => $version, 'url' => "$releaseName.zip", 'signature' => $signature],
+                JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+            );
         });
-    }
 
     if ($tag) {
         $exec("git tag $tag", !$tagExists);
@@ -253,6 +254,9 @@ ini_set('display_errors', 1);
     echo "\n";
 
     $built = $tag ? "tag {$color($tag, !str_contains($tag, '-rc'))}" : "no tag (version {$color('dev')})";
-    $files = "release/$releaseName.zip" . ($signingKey !== null ? ' and .sig' : ' (not signed)');
-    echo "\n\nBuild finished for branch $branch, $built: $files ({$formatTime($startTime)})\n\n";
+    $file = "release/$releaseName.zip" . (($listEntry === null) ? ' (not signed)' : '');
+    echo "\n\nBuild finished for branch $branch, $built: $file ({$formatTime($startTime)})\n\n";
+    if ($listEntry !== null) {
+        echo "Its entry for the list of releases, with the url relative to the list:\n\n$listEntry\n\n";
+    }
 })();

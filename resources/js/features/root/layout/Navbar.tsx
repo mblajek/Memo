@@ -29,7 +29,7 @@ import {BiRegularErrorAlt, BiRegularTable, BiSolidArrowFromRight, BiSolidArrowTo
 import {BsCalendar2X} from "solid-icons/bs";
 import {CgTrack} from "solid-icons/cg";
 import {FaRegularNewspaper, FaSolidList} from "solid-icons/fa";
-import {FiLoader, FiTool} from "solid-icons/fi";
+import {FiDownloadCloud, FiLoader, FiTool} from "solid-icons/fi";
 import {HiOutlineClipboardDocumentList} from "solid-icons/hi";
 import {IoReloadSharp} from "solid-icons/io";
 import {OcLog3, OcTable3} from "solid-icons/oc";
@@ -295,6 +295,7 @@ export const Navbar: VoidComponent = () => {
               <SilentAccessBarrier roles={["developer"]}>
                 <NavigationItem icon={OcLog3} href="/dev/logs" routeKey="Logs" small />
                 <NavigationItem icon={CgTrack} href="/dev/feature-use" routeKey="Feature use" small />
+                <NavigationItem icon={FiDownloadCloud} href="/dev/releases" routeKey="Releases" small />
               </SilentAccessBarrier>
               <NavigationItem icon={FiLoader} href="/dev/preload-statuses" routeKey="Preload" small />
               <NavigationItem icon={BiRegularErrorAlt} href="/dev/crash" routeKey="Crash" small />

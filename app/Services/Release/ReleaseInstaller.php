@@ -6,6 +6,7 @@ use App\Exceptions\ExceptionFactory;
 use App\Utils\AppVersion;
 use App\Utils\ReleaseSignature;
 use Closure;
+use ErrorException;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Config;
@@ -90,13 +91,11 @@ final readonly class ReleaseInstaller
 
         try {
             $log("Downloading $release->url");
-            $signature = $this->download($release, $archive);
+            Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::DOWNLOAD_TIMEOUT_SECONDS)
+                ->sink($archive)->get($release->url)->throw();
 
             $log('Checking the signature');
-            $signedVersion = ReleaseSignature::verify($archive, $signature, $this->publicKey);
-            if ($signedVersion !== $release->version) {
-                throw new RuntimeException("The archive is signed as $signedVersion, not $release->version");
-            }
+            ReleaseSignature::verify($archive, $release->version, $release->signature, $this->publicKey);
 
             $log('Unpacking');
             $newDir = $this->unpack($archive, $unpackDir, $release->version);
@@ -138,15 +137,6 @@ final readonly class ReleaseInstaller
             }
         }
         return $previousDir;
-    }
-
-    /** @return string the signature */
-    private function download(Release $release, string $archive): string
-    {
-        Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::DOWNLOAD_TIMEOUT_SECONDS)
-            ->sink($archive)->get($release->url)->throw();
-        return Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::CONNECT_TIMEOUT_SECONDS)
-            ->get($release->signatureUrl)->throw()->body();
     }
 
     /** @return string the directory of the new code */
@@ -223,15 +213,31 @@ final readonly class ReleaseInstaller
     private function makeDir(string $dir): void
     {
         // It gets the previous code, with its .env.
-        if (!is_dir($dir) && !mkdir($dir, 0700, recursive: true)) {
-            throw new RuntimeException("Cannot make $dir");
+        if (!is_dir($dir)) {
+            $this->fileOperation("Cannot make $dir", fn() => mkdir($dir, 0700, recursive: true));
         }
     }
 
     private function rename(string $from, string $to): void
     {
-        if (!rename($from, $to)) {
-            throw new RuntimeException("Cannot move $from to $to");
+        $this->fileOperation("Cannot move $from to $to", fn() => rename($from, $to));
+    }
+
+    /**
+     * The warning of a failed file function, which Laravel turns into an exception, tells only the reason, e.g.
+     * "Permission denied", so the paths are added to it.
+     *
+     * @param Closure(): bool $operation
+     */
+    private function fileOperation(string $error, Closure $operation): void
+    {
+        try {
+            $done = $operation();
+        } catch (ErrorException $exception) {
+            throw new RuntimeException("$error: {$exception->getMessage()}", previous: $exception);
+        }
+        if (!$done) {
+            throw new RuntimeException($error);
         }
     }
 }

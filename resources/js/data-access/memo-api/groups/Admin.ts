@@ -15,8 +15,9 @@ import {
   PositionResourceForPatch,
 } from "../resources/dictionary.resource";
 import {MemberResource} from "../resources/member.resource";
+import {ReleasesResource} from "../resources/release.resource";
 import {Api} from "../types";
-import {ListInParam, createGetFromList, createListRequest, parseListResponse} from "../utils";
+import {ListInParam, createGetFromList, createListRequest, parseGetResponse, parseListResponse} from "../utils";
 import {Facilities, Users} from "./shared";
 
 /**
@@ -77,6 +78,16 @@ export namespace Admin {
   export const restoreDbDump = (dump: {id: Api.Id; isToRc: boolean}) =>
     V1.post(`/admin/db-dump/${dump.id}/restore`, {isToRc: dump.isToRc});
 
+  const getReleases = (config?: Api.Config) =>
+    V1.get<Api.Response.Get<ReleasesResource>>("/admin/developer/release", config).then(parseGetResponse);
+  export const releasesQueryOptions = () =>
+    ({
+      queryFn: ({signal}) => getReleases({signal}),
+      queryKey: keys.releases(),
+    }) satisfies SolidQueryOpts<ReleasesResource>;
+  /** Only asks for the install, which the scheduler runs within a minute. */
+  export const installRelease = (release: {version: string}) => V1.post("/admin/developer/release/install", release);
+
   export const keys = {
     user: () => [...Users.keys.user(), "admin"] as const,
     userList: (request?: Api.Request.GetListParams) => [...keys.user(), "list", request] as const,
@@ -84,6 +95,7 @@ export namespace Admin {
     facility: () => [...Facilities.keys.facility(), "admin"] as const,
     facilityList: () => [...keys.facility(), "list"] as const,
     dbDump: () => ["dbDump"] as const,
+    releases: () => ["admin", "developer", "release"] as const,
   };
 
   export const usersQueryOptions = (ids?: ListInParam) => {

@@ -9,8 +9,8 @@ use InvalidArgumentException;
 use Psr\Http\Message\UriInterface;
 
 /**
- * A release on the list of ReleaseList: its version, where its archive and the signature of the archive are, and
- * whatever else the list says about it, shown as it is.
+ * A release on the list of ReleaseList: its version, where its archive is, the signature of the archive (see
+ * App\Utils\ReleaseSignature), and whatever else the list says about it, shown as it is.
  */
 final readonly class Release
 {
@@ -18,14 +18,15 @@ final readonly class Release
     public function __construct(
         public string $version,
         public string $url,
-        public string $signatureUrl,
+        public string $signature,
         public array $details = [],
     ) {
     }
 
     /**
-     * An entry of the list, with its addresses resolved against the address of the list, so that they can be
-     * relative to it. The signature is next to the archive, with ".sig" added, unless the entry says otherwise.
+     * An entry of the list, with the address of its archive resolved against the address of the list, so that it can
+     * be relative to it, e.g. just the name of the file. The signature is not checked here: only the archive it
+     * signs can tell whether it is right.
      *
      * @return ?self null for an entry that is not a release
      */
@@ -36,26 +37,24 @@ final readonly class Release
         }
         $version = $entry['version'] ?? null;
         $url = $entry['url'] ?? null;
-        $signatureUrl = $entry['signatureUrl'] ?? null;
+        $signature = $entry['signature'] ?? null;
         if (
             !is_string($version) || !AppVersion::isTagVersion($version) || !is_string($url) || $url === ''
-            || ($signatureUrl !== null && (!is_string($signatureUrl) || $signatureUrl === ''))
+            || !is_string($signature) || $signature === ''
         ) {
             return null;
         }
-        $zipUri = self::resolve($listUrl, $url);
-        $signatureUri = ($signatureUrl === null)
-            ? $zipUri?->withPath($zipUri->getPath() . '.sig') : self::resolve($listUrl, $signatureUrl);
-        if ($zipUri === null || $signatureUri === null) {
+        $uri = self::resolve($listUrl, $url);
+        if ($uri === null) {
             return null;
         }
         $details = array_filter(
             $entry,
             fn(mixed $value, int|string $key) => is_string($key) && (is_scalar($value) || $value === null)
-                && !in_array($key, ['version', 'url', 'signatureUrl'], strict: true),
+                && !in_array($key, ['version', 'url', 'signature'], strict: true),
             ARRAY_FILTER_USE_BOTH,
         );
-        return new self($version, (string)$zipUri, (string)$signatureUri, $details);
+        return new self($version, (string)$uri, $signature, $details);
     }
 
     /** @return ?UriInterface null when the address is not one of http or https */
@@ -69,14 +68,13 @@ final readonly class Release
         return (in_array($uri->getScheme(), ['http', 'https'], strict: true) && $uri->getHost() !== '') ? $uri : null;
     }
 
-    /** @return array<string, scalar|null> */
+    /** @return array<string, scalar|null> what the app shows, without the signature, which tells nobody anything */
     public function toArray(): array
     {
         return [
             ...$this->details,
             'version' => $this->version,
             'url' => $this->url,
-            'signatureUrl' => $this->signatureUrl,
         ];
     }
 }

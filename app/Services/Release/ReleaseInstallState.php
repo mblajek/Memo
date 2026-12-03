@@ -84,7 +84,7 @@ final class ReleaseInstallState
             'status' => self::REQUESTED,
             'version' => $release->version,
             'url' => $release->url,
-            'signatureUrl' => $release->signatureUrl,
+            'signature' => $release->signature,
             'requestedAt' => self::now(),
             'requestedBy' => $userId,
         ];
@@ -95,7 +95,7 @@ final class ReleaseInstallState
     /** @param array<string, mixed> $state */
     public static function releaseOf(array $state): Release
     {
-        return new Release($state['version'], $state['url'], $state['signatureUrl']);
+        return new Release($state['version'], $state['url'], $state['signature']);
     }
 
     /**

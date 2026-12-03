@@ -7,6 +7,7 @@ const CrashPage = lazyAutoPreload(() => import("dev-pages/CrashPage"));
 const DevFeatureUsePage = lazyAutoPreload(() => import("dev-pages/DevFeatureUsePage"));
 const DevLogsPage = lazyAutoPreload(() => import("dev-pages/DevLogsPage"));
 const DevPreloadStatusesPage = lazyAutoPreload(() => import("dev-pages/DevPreloadStatusesPage"));
+const DevReleasesPage = lazyAutoPreload(() => import("dev-pages/DevReleasesPage"));
 const TestPage = lazyAutoPreload(() => import("dev-pages/TestPage"));
 
 export const DevRoutes: VoidComponent = () => (
@@ -14,6 +15,7 @@ export const DevRoutes: VoidComponent = () => (
     <SilentAccessBarrier roles={["developer"]}>
       <Route path="/logs" component={DevLogsPage} />
       <Route path="/feature-use" component={DevFeatureUsePage} />
+      <Route path="/releases" component={DevReleasesPage} />
     </SilentAccessBarrier>
     <Route path="/crash" component={CrashPage} />
     <Route path="/preload-statuses" component={DevPreloadStatusesPage} />
