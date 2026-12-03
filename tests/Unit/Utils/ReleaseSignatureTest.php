@@ -42,11 +42,11 @@ class ReleaseSignatureTest extends TestCase
 
     public function testVerifiesItsSignature(): void
     {
-        foreach (['0.23.1', '0.23.1-rc2'] as $version) {
+        foreach (['0.23.1', '0.23.1-rc2', '0.23.1-dev3', '0.23.1-rc2-dev10'] as $version) {
             $signature = ReleaseSignature::sign($this->archive, $version, $this->secretKey);
             ReleaseSignature::verify($this->archive, $version, $signature, $this->publicKey);
         }
-        $this->addToAssertionCount(2);
+        $this->addToAssertionCount(4);
     }
 
     public function testSignatureIsShortEnoughForTheList(): void

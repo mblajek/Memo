@@ -89,7 +89,7 @@ final class ReleaseSignature
 
     private static function checkVersion(string $version): void
     {
-        if (!preg_match('/^\d+\.\d+\.\d+(?:-rc\d+)?$/', $version)) {
+        if (!preg_match('/^\d+\.\d+\.\d+(?:-rc\d+)?(?:-dev\d+)?$/', $version)) {
             throw new RuntimeException("Invalid release version: $version");
         }
     }

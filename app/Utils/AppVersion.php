@@ -5,10 +5,11 @@ namespace App\Utils;
 use Illuminate\Support\Facades\App;
 
 /**
- * The version of the running build: "1.2.3", "1.2.3 RC4", or "dev".
+ * The version of the running build: "1.2.3", "1.2.3 RC4", "1.2.3 RC4 DEV5", or "dev".
  *
- * scripts/build_release.php writes the version of the tag it builds ("1.2.3", "1.2.3-rc4") to the file,
- * or "dev" when it builds without a tag. A working copy that was never built has no file, so it is "dev" too.
+ * scripts/build_release.php writes the version it builds ("1.2.3", "1.2.3-rc4", or of a test build "1.2.3-dev5",
+ * "1.2.3-rc4-dev5") to the file, and nothing when it builds without a version, which is "dev". A working copy that
+ * was never built has no file, so it is "dev" too.
  */
 final class AppVersion
 {
@@ -16,7 +17,7 @@ final class AppVersion
     public const string FILE = 'app/app-version.txt';
     public const string DEV = 'dev';
 
-    private const string TAG_PATTERN = '/^(\d+\.\d+\.\d+)(?:-rc(\d+))?$/';
+    private const string TAG_PATTERN = '/^(\d+\.\d+\.\d+)(?:-rc(\d+))?(?:-dev(\d+))?$/';
 
     private static ?string $version = null;
 
@@ -44,12 +45,14 @@ final class AppVersion
         return $tagVersion !== null && preg_match(self::TAG_PATTERN, $tagVersion) === 1;
     }
 
-    /** "1.2.3" → "1.2.3", "1.2.3-rc4" → "1.2.3 RC4", anything else → null. */
+    /** "1.2.3" → "1.2.3", "1.2.3-rc4" → "1.2.3 RC4", "1.2.3-rc4-dev5" → "1.2.3 RC4 DEV5", anything else → null. */
     public static function fromTagVersion(?string $tagVersion): ?string
     {
         if ($tagVersion === null || !preg_match(self::TAG_PATTERN, $tagVersion, $match)) {
             return null;
         }
-        return isset($match[2]) ? "{$match[1]} RC{$match[2]}" : $match[1];
+        return $match[1]
+            . ((($match[2] ?? '') !== '') ? " RC{$match[2]}" : '')
+            . ((($match[3] ?? '') !== '') ? " DEV{$match[3]}" : '');
     }
 }

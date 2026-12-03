@@ -1,7 +1,7 @@
 <?php
 
 /*
- * Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4]
+ * Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4 | v1.2.3-dev5 | v1.2.3-rc4-dev5]
  *
  * Builds a production release of the current branch as release/memo-1.2.3.zip: pulls the branch, checks and tests
  * the code, builds it, and copies it to release/memo-1.2.3, where it installs the production dependencies.
@@ -12,10 +12,14 @@
  * Building an existing tag again is allowed on the commit it points to. Without a tag, the version is "dev",
  * and the release is release/memo-dev.zip.
  *
- * A tagged release is signed (see App\Utils\ReleaseSignature) with the key from .release-signing.key, whose public
+ * A test build, with "-devN" at the end of the version, gets no tag, and is built from any branch, without pulling it,
+ * but still of a commit, and of the minor version of ApiController::VERSION. It is ordered before the release it leads
+ * to, e.g. 1.2.3-rc5-dev6 before 1.2.3-rc5, so a test server can be updated to each next one.
+ *
+ * A tagged release and a test build are signed (see App\Utils\ReleaseSignature) with the key from .release-signing.key, whose public
  * key the servers have as APP_RELEASE_PUBLIC_KEY. The signature is printed in the entry of the release for the list
  * of releases (see App\Services\Release\ReleaseList), to be published there together with the archive.
- * A release without a tag is not signed, so it cannot be installed by the app.
+ * A "dev" release is not signed, so it cannot be installed by the app.
  */
 
 use App\Utils\ReleaseSignature;
@@ -72,17 +76,19 @@ ini_set('display_errors', 1);
         return $result;
     };
 
-    $tag = (function () use ($exit): ?string {
+    $version = (function () use ($exit): string {
         $args = array_slice($_SERVER['argv'], 1);
         if (!$args) {
-            return null;
+            return 'dev';
         }
-        if (count($args) > 1 || !preg_match('/^v?(\d+\.\d+\.\d+(?:-rc\d+)?)$/', $args[0], $match)) {
-            $exit('Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4]');
+        if (count($args) > 1 || !preg_match('/^v?(\d+\.\d+\.\d+(?:-rc\d+)?(?:-dev\d+)?)$/', $args[0], $match)) {
+            $exit('Usage: php scripts/build_release.php [v1.2.3 | v1.2.3-rc4 | v1.2.3-dev5 | v1.2.3-rc4-dev5]');
         }
-        return "v{$match[1]}";
+        return $match[1];
     })();
-    $version = $tag ? substr($tag, 1) : 'dev';
+    $isTestBuild = str_contains($version, '-dev');
+    $tag = ($version === 'dev' || $isTestBuild) ? null : "v$version";
+    $isSigned = $version !== 'dev';
     $releaseName = "memo-$version";
     $releaseDir = "release/$releaseName";
 
@@ -129,7 +135,7 @@ ini_set('display_errors', 1);
         foreach (file('storage/app/git-version.txt', FILE_IGNORE_NEW_LINES) as $line) {
             if ($branch) {
                 $changes[] = trim($line);
-            } elseif (preg_match('/^## (.+)\.\.\./', $line, $matches)) {
+            } elseif (preg_match('/^## (.+?)(?:\.\.\.|$)/', $line, $matches)) {
                 $branch = $matches[1];
             }
         }
@@ -145,16 +151,22 @@ ini_set('display_errors', 1);
         return $branch;
     };
 
-    /** Checks that the tag can be put on HEAD. Returns whether it is there already (the tag is built again). */
-    $verifyTag = function (string $tag) use ($exec, $exit): bool {
-        $minorVersion = preg_replace('/^v(\d+\.\d+)\..+$/', '$1', $tag);
+    /** @return string the minor version, "1.2" */
+    $verifyMinorVersion = function (string $version) use ($exit): string {
+        $minorVersion = preg_replace('/^(\d+\.\d+)\..+$/', '$1', $version);
         $apiControllerCode = file_get_contents('app/Http/Controllers/ApiController.php');
         if (!preg_match("/^\s+final public const string VERSION = '(\d+\.\d+)\.x';$/m", $apiControllerCode, $match)) {
             $exit('Cannot find VERSION in ApiController');
         }
         if ($match[1] !== $minorVersion) {
-            $exit("Tag $tag does not match ApiController::VERSION {$match[1]}.x");
+            $exit("Version $version does not match ApiController::VERSION {$match[1]}.x");
         }
+        return $minorVersion;
+    };
+
+    /** Checks that the tag can be put on HEAD. Returns whether it is there already (the tag is built again). */
+    $verifyTag = function (string $tag) use ($exec, $exit, $verifyMinorVersion): bool {
+        $minorVersion = $verifyMinorVersion(substr($tag, 1));
         $branch = $exec('git rev-parse --abbrev-ref HEAD')[0] ?? '';
         if ($branch !== "release/$minorVersion") {
             $exit("Tag $tag must be built on branch release/$minorVersion, not $branch");
@@ -171,14 +183,18 @@ ini_set('display_errors', 1);
         return true;
     };
 
-    $exec('git pull --ff-only', echoOutput: true);
+    // A test build is of the commit here, whatever its branch, which may not even be pushed.
+    $exec('git pull --ff-only', !$isTestBuild, echoOutput: true);
     // All the tags of origin, so that the tag is checked also against one made elsewhere. One there on another commit
     // than here fails the fetch, as it would replace the one here.
     $exec('git fetch --tags origin', (bool)$tag);
     $tagExists = $tag && $verifyTag($tag);
+    if ($isTestBuild) {
+        $verifyMinorVersion($version);
+    }
     // Read before the build, so that a missing key does not show only at its end. The class is loaded only now,
     // from the code that is built, after the pull.
-    $signingKey = $tag ? $step('read the signing key', function (): string {
+    $signingKey = $isSigned ? $step('read the signing key', function (): string {
         require_once 'app/Utils/ReleaseSignature.php';
         if (!file_exists('.release-signing.key')) {
             throw new RuntimeException('There is no .release-signing.key, make it with php scripts/release_signing_key.php');
@@ -218,10 +234,10 @@ ini_set('display_errors', 1);
     $exec("rm -rf $releaseDir/database/integration_events");
     $exec("rm -rf $releaseDir/public/storage/*");
     $exec("rm -f $releaseDir/app/Console/Commands/DevCommand.php");
-    // In the release only, so that the working copy stays "dev" (see App\Utils\AppVersion), as does a release without
-    // a tag, which has no file.
+    // In the release only, so that the working copy stays "dev" (see App\Utils\AppVersion), as does a "dev" release,
+    // which has no file.
     $exec("rm -f $releaseDir/storage/app/app-version.txt");
-    $exec("echo $version > $releaseDir/storage/app/app-version.txt", (bool)$tag);
+    $exec("echo $version > $releaseDir/storage/app/app-version.txt", $isSigned);
 
     // No scripts, as artisan (package:discover) cannot run there without .env. The manifests copied from the working
     // copy list its dev packages, so they go. The package manifest is built here, as the app would only build it if
@@ -253,7 +269,11 @@ ini_set('display_errors', 1);
 
     echo "\n";
 
-    $built = $tag ? "tag {$color($tag, !str_contains($tag, '-rc'))}" : "no tag (version {$color('dev')})";
+    $built = match (true) {
+        (bool)$tag => "tag {$color($tag, !str_contains($tag, '-rc'))}",
+        $isTestBuild => "test build {$color($version)}, no tag",
+        default => "no tag (version {$color('dev')})",
+    };
     $file = "release/$releaseName.zip" . (($listEntry === null) ? ' (not signed)' : '');
     echo "\n\nBuild finished for branch $branch, $built: $file ({$formatTime($startTime)})\n\n";
     if ($listEntry !== null) {
